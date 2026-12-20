@@ -1,0 +1,1557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fuelwise: refuelling planner</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2430; --muted:#667085; --line:#e4e7ec; --acc:#1d6fd8; --good:#127a43; --warn:#b54708; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14171c; --card:#1d2128; --ink:#e7eaf0; --muted:#98a2b3; --line:#2d333d; --acc:#5b9cf0; --good:#4cc38a; --warn:#f0a050; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; gap:16px; align-items:center; padding:12px 20px; border-bottom:1px solid var(--line); background:var(--card); flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  nav button { background:none; border:0; padding:8px 12px; color:var(--muted); cursor:pointer; font:inherit; border-radius:6px; }
+  nav button.on { color:var(--ink); background:var(--bg); font-weight:600; }
+  main { max-width:1100px; margin:0 auto; padding:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 18px; margin-bottom:16px; }
+  .headline { font-size:20px; font-weight:600; margin:4px 0 8px; }
+  .muted { color:var(--muted); } .good { color:var(--good); } .warn { color:var(--warn); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px; }
+  .stat b { display:block; font-size:22px; font-variant-numeric:tabular-nums; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-weight:600; color:var(--muted); font-size:13px; }
+  input, select, textarea { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); width:100%; }
+  label { display:block; font-size:13px; color:var(--muted); margin-bottom:8px; }
+  label > input, label > select, label > textarea { margin-top:2px; }
+  .form { display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:4px 14px; }
+  .btn { display:inline-block; background:var(--acc); color:#fff; border:0; border-radius:6px; padding:7px 14px; cursor:pointer; font:inherit;
+    text-decoration:none; text-align:center; }
+  .btn.sec { background:var(--bg); color:var(--ink); border:1px solid var(--line); }
+  .btn.small { padding:3px 9px; font-size:13px; }
+  /* station tiles (Near me): one column on a phone, several side by side on a wide screen */
+  .tiles { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:10px; }
+  .tile { border:1px solid var(--line); border-radius:10px; padding:10px 12px; display:flex; flex-direction:column; gap:4px; min-width:0; }
+  .tile.best { border-color:var(--good); box-shadow:inset 3px 0 0 var(--good); }
+  .tile .top { display:flex; justify-content:space-between; gap:10px; align-items:baseline; }
+  .tile .name { font-weight:600; overflow-wrap:anywhere; }
+  .tile .cost { font-size:20px; font-weight:700; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .tile .sub { font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
+  .tile .nums { display:flex; gap:14px; flex-wrap:wrap; align-items:center; font-variant-numeric:tabular-nums; }
+  .tile .nums span { font-size:13px; color:var(--muted); } .tile .nums b { color:var(--ink); font-size:15px; }
+  .tile .foot { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:2px; }
+  @media (max-width:640px) { main { padding:10px; } header { padding:10px 12px; gap:10px; } .card { padding:14px; overflow-x:auto; }
+    nav button { padding:7px 9px; } }
+  .bar { height:10px; background:var(--line); border-radius:6px; overflow:hidden; }
+  .bar > div { height:100%; background:var(--acc); }
+  .pill { display:inline-block; padding:1px 8px; border-radius:99px; background:var(--bg); border:1px solid var(--line); font-size:12px; margin-right:4px; }
+  #map { height:340px; border-radius:8px; margin-top:8px; }
+  svg text { fill:var(--muted); font-size:11px; }
+  .hidden { display:none !important; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  /* costs chart: categorical slots 1-5 of the validated reference palette, light and dark steps */
+  .viz { --s1:#257de0; --s2:#f47230; --s3:#00b894; --s4:#f2a600; --s5:#ee7fac; position:relative; }
+  @media (prefers-color-scheme: dark) { .viz { --s1:#338ced; --s2:#e76624; --s3:#00a888; --s4:#d28e05; --s5:#e24d8b; } }
+  .viz .sw { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:5px; vertical-align:-1px; }
+  .viz .legend { display:flex; gap:14px; flex-wrap:wrap; font-size:13px; color:var(--ink); margin:6px 0; }
+  .viz .tip { position:absolute; pointer-events:none; background:var(--card); color:var(--ink); border:1px solid var(--line);
+    border-radius:8px; padding:6px 9px; font-size:12px; box-shadow:0 4px 14px rgba(0,0,0,.15); white-space:nowrap; z-index:5; }
+  .stat { display:inline-block; margin:0 22px 10px 0; } .stat b { display:block; font-size:22px; color:var(--ink); }
+  .stat span { font-size:12px; color:var(--muted); }
+  @media (max-width:640px) { #costItems thead { display:none; }
+    #costItems tr { display:grid; grid-template-columns:1fr 1fr 1fr 1fr auto; gap:4px; padding:6px 0; border-bottom:1px solid var(--line); }
+    #costItems td { padding:0 !important; border:0; } #costItems td:nth-child(2) { grid-column:2/-1; } #costItems input { width:100% !important; min-width:0 !important; } }
+  #costItems td { padding:3px 4px; } #costItems input, #costItems select { padding:4px 5px; }
+  .clickable tr[data-id] { cursor:pointer; } .clickable tr[data-id]:hover td { background:var(--bg); }
+  #remPop { position:fixed; inset:0; background:rgba(0,0,0,.45); display:flex; align-items:flex-start; justify-content:center; z-index:50; padding:60px 12px; }
+  #remPop .card { max-width:520px; width:100%; box-shadow:0 10px 40px rgba(0,0,0,.3); }
+  #remPop .rem { border-top:1px solid var(--line); padding:10px 0; }
+  .ms { position:relative; } .msPanel { position:absolute; z-index:20; top:calc(100% + 4px); left:0; background:var(--card); border:1px solid var(--line);
+    border-radius:8px; padding:8px 10px; box-shadow:0 8px 24px rgba(0,0,0,.25); min-width:240px; max-height:60vh; overflow:auto; }
+  .msPanel label { display:flex; gap:8px; align-items:center; color:var(--ink); font-size:14px; margin:0; padding:5px 0; cursor:pointer; }
+  .msPanel label input { width:auto; margin:0; } .msPanel .grp { font-size:12px; color:var(--muted); margin-top:6px; }
+  .entry { display:flex; gap:10px; padding:9px 0; border-top:1px solid var(--line); align-items:flex-start; }
+  .entry .when { min-width:74px; font-size:13px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .entry .what { flex:1; min-width:0; overflow-wrap:anywhere; } .entry .what .sub { font-size:13px; color:var(--muted); }
+  .entry .amt { font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; text-align:right; }
+  .entry.click { cursor:pointer; } .entry.click:hover { background:var(--bg); }
+  .hbar { display:grid; grid-template-columns:minmax(90px, 40%) 1fr auto; gap:8px; align-items:center; margin:6px 0; font-size:13px; }
+  .hbar i { display:block; height:12px; border-radius:0 4px 4px 0; }
+  .blogo { width:18px; height:18px; border-radius:4px; vertical-align:-3px; margin-right:6px; object-fit:contain; background:#fff; flex:none; }
+  .headline .blogo { width:24px; height:24px; vertical-align:-4px; }
+  .renew { display:inline-block; padding:6px 10px; border:1px solid var(--line); border-radius:8px; margin:0 8px 8px 0; font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>⛽ Fuelwise</h1>
+  <select id="vehicle" style="width:auto" title="Vehicle"></select>
+  <button id="vDefault" class="btn small sec" onclick="setDeviceDefault()" title="Open this vehicle by default on this device">☆</button>
+  <button class="btn small" onclick="location.href='nav'" title="Route planner and turn-by-turn navigator">🧭 Navigate</button>
+  <select id="towSel" style="width:auto;max-width:100%" onchange="setTowing(this.value)" title="Pick the trailer while towing: plans use more fuel and the real penalty is measured">
+    <option value="">🚛 Not towing</option></select>
+  <button id="bell" class="btn small sec hidden" onclick="showReminders(true)" title="Renewal reminders">🔔</button>
+  <nav id="tabs">
+    <button data-t="plan" class="on">Plan</button>
+    <button data-t="near">Near me</button>
+    <button data-t="discounts">Discounts</button>
+    <button data-t="trips">Trips</button>
+    <button data-t="prices">Prices</button>
+    <button data-t="costs">Costs</button>
+    <button data-t="drives">Drives</button>
+    <button data-t="settings">Settings</button>
+  </nav>
+</header>
+<main>
+
+<section id="t-plan">
+  <div class="card">
+    <div class="muted" id="gen"></div>
+    <div class="headline" id="headline">Loading…</div>
+    <div id="warnings"></div>
+  </div>
+  <div class="card hidden" id="fillsCard"></div>
+  <div class="card grid" id="stats"></div>
+  <div class="card">
+    <h3 style="margin-top:0">Trip check: where should I stop?</h3>
+    <div class="row"><select id="rcPair" style="width:auto"></select>
+      <select id="rcRev" style="width:auto"><option value="false">→</option><option value="true">← reversed</option></select>
+      <input id="rcRange" type="number" placeholder="range left km" style="width:150px">
+      <button class="btn" onclick="routeCheck()">Check</button></div>
+    <div class="row" style="margin-top:8px"><span class="muted">or from 📍 my location to</span>
+      <select id="rcDest" style="width:auto"></select>
+      <input id="rcRange2" type="number" placeholder="range left km" style="width:150px">
+      <button class="btn" onclick="routeCheckFromHere()">Check from here</button></div>
+    <div id="rcOut"></div>
+  </div>
+  <div class="card"><h3 style="margin-top:0">Planned fills</h3><table id="fills"></table>
+    <p class="muted" id="saving"></p></div>
+  <div class="card"><h3 style="margin-top:0">Tank projection</h3><div id="chart"></div></div>
+  <div class="card"><h3 style="margin-top:0">Market</h3><div id="market"></div></div>
+  <div class="card"><h3 style="margin-top:0">Cheapest right now near home</h3><table id="cheap"></table></div>
+  <div class="card">
+    <h3 style="margin-top:0">Correct the tank level</h3>
+    <div class="row"><input id="lvlPct" type="number" placeholder="% full" style="width:120px">
+      <span class="muted">or</span><input id="lvlL" type="number" placeholder="litres" style="width:120px">
+      <button class="btn" onclick="setLevel()">Save reading</button></div>
+    <p class="muted">Use this when the gauge disagrees with the estimate. It anchors the estimate until your next full fill is logged in LubeLogger.</p>
+  </div>
+</section>
+
+<section id="t-near" class="hidden">
+  <div class="card">
+    <div class="row">
+      <button class="btn" onclick="findNear()">📍 Find fuel near me</button>
+      <label style="margin:0">Within <select id="nearR" style="width:auto"><option>3</option><option>5</option><option selected>10</option><option>20</option><option>40</option></select> km</label>
+      <label style="margin:0">Filling <input id="nearL" type="number" style="width:90px" placeholder="litres"> L</label>
+    </div>
+    <p class="muted" id="nearMsg">Uses your phone's GPS. Stations are ranked by what the fill really costs: pump price, minus your discounts, plus the fuel burnt driving there and back.</p>
+  </div>
+  <div class="card hidden" id="nearBest"></div>
+  <div class="card"><div id="nearMap" style="height:320px;border-radius:8px"></div></div>
+  <div class="card hidden" id="nearListCard"><div id="nearList" class="tiles"></div></div>
+</section>
+
+<section id="t-discounts" class="hidden">
+  <div class="card">
+    <h3 style="margin-top:0" id="dTitle">Add a discount</h3>
+    <form id="dForm" class="form" onsubmit="saveDiscount(event)">
+      <input type="hidden" name="id">
+      <label>Name <input name="name" required placeholder="Woolworths 4c docket"></label>
+      <label>Applies to <select name="scope" onchange="dScope()"><option value="brand">A brand</option><option value="station">One station</option><option value="any">Any station</option></select></label>
+      <label class="d-brand">Brand <input name="brand" list="brandList" placeholder="Ampol"></label>
+      <label class="d-station hidden">Station <input name="station_q" placeholder="search name/suburb" oninput="stationSearch(this.value)"><select name="station_id" id="stationPick"></select></label>
+      <label>c/L off <input name="cents_off" type="number" step="0.1" value="0"></label>
+      <label>% off <input name="percent_off" type="number" step="0.1" value="0"></label>
+      <label>$ off the fill <input name="fixed_off" type="number" step="0.01" value="0"></label>
+      <label>Min spend $ <input name="min_spend" type="number" step="0.01" value="0"></label>
+      <label>Min litres <input name="min_litres" type="number" step="0.1" value="0"></label>
+      <label>Max litres covered <input name="max_litres" type="number" step="0.1" placeholder="no cap"></label>
+      <label>Fuels (blank = all) <input name="fuels" placeholder="DL,PDL"></label>
+      <label>Days (blank = every day) <input name="weekdays" placeholder="0=Mon … 6=Sun, e.g. 1,2"></label>
+      <label>Valid from <input name="valid_from" type="date"></label>
+      <label>Valid until <input name="valid_until" type="date"></label>
+      <label>Uses left (blank = unlimited) <input name="uses_remaining" type="number" min="0" placeholder="unlimited"></label>
+      <label>Stacks with another discount <select name="stackable"><option value="false">No</option><option value="true">Yes</option></select></label>
+      <label style="grid-column:1/-1">Notes <input name="notes"></label>
+      <div class="row"><button class="btn">Save</button><button type="button" class="btn sec" onclick="resetDiscount()">Clear</button></div>
+    </form>
+    <datalist id="brandList"></datalist>
+  </div>
+  <div class="card"><table id="dList"></table></div>
+</section>
+
+<section id="t-trips" class="hidden">
+  <div class="card">
+    <h3 style="margin-top:0" id="tTitle">Add a trip</h3>
+    <form id="tForm" class="form" onsubmit="saveTrip(event)">
+      <input type="hidden" name="id">
+      <label>Name <input name="name" required placeholder="Work commute"></label>
+      <label>Type <select name="kind" onchange="tKind()"><option value="regular">Regular (weekly)</option><option value="special">Special (dated)</option></select></label>
+      <label>Route <select name="pair_id" onchange="tRoute()"><option value="">Custom waypoints from home</option></select></label>
+      <label class="t-pair hidden">Direction <select name="reverse"><option value="false">As saved (from → to)</option><option value="true">Reversed (to → from)</option></select></label>
+      <label class="t-reg">Days <input name="weekdays" placeholder="0,1,2,3,4 (Mon=0)"></label>
+      <label class="t-spec hidden">Date <input name="date" type="date"></label>
+      <label class="t-spec hidden">Last day (multi-day) <input name="end_date" type="date"></label>
+      <label>Return trip <select name="round_trip"><option value="true">Yes, back home</option><option value="false">One way</option></select></label>
+      <label>Distance km one way (optional) <input name="distance_km" type="number" step="0.1" placeholder="from waypoints"></label>
+      <label>Max detour km <input name="detour_km" type="number" step="0.1" value="2"></label>
+      <label>Towing on this trip? <select name="towing"><option value="false">No</option><option value="true">Yes 🚛</option></select></label>
+      <label style="grid-column:1/-1" class="t-wps">Waypoints from home: one per line, <code>lat, lon, label</code>, or click the map
+        <textarea name="waypoints" rows="3" placeholder="-27.4698, 153.0251, CBD"></textarea></label>
+      <div class="row"><button class="btn">Save</button><button type="button" class="btn sec" onclick="resetTrip()">Clear</button></div>
+    </form>
+    <div id="map"></div>
+  </div>
+  <div class="card"><table id="tList"></table></div>
+</section>
+
+<section id="t-prices" class="hidden">
+  <div class="card">
+    <div class="row"><h3 style="margin:0;flex:1">Wholesale trend: where pump prices are heading</h3>
+      <select id="wCity" style="width:auto" onchange="loadWholesale()"></select></div>
+    <p class="muted" style="margin-top:6px">Pump prices follow the <b>terminal gate price</b> (TGP, the wholesale price at the fuel terminal) about a week later, and the TGP follows crude oil.
+      The outlook comes from the last week's moves in Brent crude (in A$) and the TGP, checked against the last two years of data.</p>
+    <div id="wCards"></div>
+  </div>
+  <div class="card">
+    <div class="row"><input id="pq" placeholder="search name / brand / suburb (blank = near home)" style="flex:1">
+      <select id="pf" style="width:auto"></select><button class="btn" onclick="loadPrices()">Search</button></div>
+  </div>
+  <div class="card"><table id="pList"></table></div>
+</section>
+
+<section id="t-costs" class="hidden">
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <h3 style="margin:0">Running costs</h3>
+      <div class="row">
+        <button class="btn" onclick="costForm()">+ Add cost</button>
+        <label class="btn sec" id="scanBtn" style="margin:0;display:inline-block;cursor:pointer;color:var(--ink)">📷 Scan invoice
+          <input type="file" accept="image/*,application/pdf" style="display:none" onchange="scanInvoice(this)"></label>
+      </div>
+    </div>
+    <div id="renewals" style="margin-top:12px"></div>
+  </div>
+  <div class="card hidden" id="costEdit">
+    <h3 style="margin-top:0" id="costEditTitle">Cost</h3>
+    <div id="costScanMsg"></div>
+    <form id="costForm" class="form" onsubmit="saveCost(event)">
+      <input type="hidden" name="id">
+      <label>Vehicle <select name="vehicle_id" id="costVeh"></select></label>
+      <label>Category <select name="category" id="costCat" onchange="costCatChanged()"></select></label>
+      <label>Date <input name="date" type="date" required></label>
+      <label>Odometer (km) <input name="odometer" type="number" step="1"></label>
+      <label>What <input name="title" placeholder="Logbook service 180,000 km"></label>
+      <label>Business / insurer <input name="vendor"></label>
+      <label>Invoice / policy no. <input name="reference"></label>
+      <label class="renewOnly">Cover from <input name="period_start" type="date"></label>
+      <label class="renewOnly">Cover to <input name="period_end" type="date"></label>
+      <label class="renewOnly">Remind me (days before) <input name="remind_days" id="costRemind" placeholder="default"></label>
+      <div style="grid-column:1/-1">
+        <b>Line items</b> <span class="muted">qty × unit price fills the amount; leave lines empty for a single total</span>
+        <div style="overflow-x:auto"><table id="costItems"><thead><tr><th>Type</th><th>Description</th><th>Part no.</th><th>Qty</th><th>Unit $</th><th>Amount $</th><th></th></tr></thead><tbody></tbody></table></div>
+        <button type="button" class="btn small sec" onclick="addItemRow()">+ Line</button>
+      </div>
+      <label>GST included ($) <input name="gst" type="number" step="0.01"></label>
+      <label>Total incl. GST ($) <input name="total" type="number" step="0.01" placeholder="sum of lines"></label>
+      <label style="grid-column:1/-1">Notes <textarea name="notes" rows="2"></textarea></label>
+      <div style="grid-column:1/-1" id="costFiles"></div>
+      <div class="row" style="grid-column:1/-1">
+        <button class="btn">Save</button>
+        <button type="button" class="btn sec" onclick="$('#costEdit').classList.add('hidden')">Cancel</button>
+        <label class="btn sec small" style="margin:0;cursor:pointer;color:var(--ink)">📎 Attach file
+          <input type="file" accept="image/*,application/pdf" style="display:none" onchange="attachFile(this)"></label>
+        <button type="button" class="btn sec" id="costDel" onclick="deleteCost()" style="margin-left:auto">Delete</button>
+      </div>
+    </form>
+  </div>
+  <div class="card">
+    <h3 style="margin:0 0 10px">Report</h3>
+    <div class="row" id="repFilters">
+      <select id="repPeriod" style="width:auto" onchange="repPeriodChanged()">
+        <option value="all">All time</option><option value="ty">This year</option><option value="ly">Last year</option>
+        <option value="tq">This quarter</option><option value="lq">Last quarter</option><option value="tm">This month</option>
+        <option value="lm">Last month</option><option value="12m">Last 12 months</option><option value="custom">Custom dates…</option></select>
+      <span id="repCustom" class="row hidden" style="flex-wrap:nowrap"><input type="date" id="repFrom" style="width:auto" onchange="loadReport()">
+        <span class="muted">to</span><input type="date" id="repTo" style="width:auto" onchange="loadReport()"></span>
+      <div class="ms" id="repCats"><button type="button" class="btn sec" onclick="toggleCats(event)"><span id="repCatsTxt">All categories</span> ▾</button>
+        <div class="msPanel hidden" id="repCatsPanel"></div></div>
+      <select id="repScope" style="width:auto" onchange="loadReport()"><option value="one">This vehicle</option><option value="all">All vehicles</option></select>
+      <label style="margin:0" title="Registration, CTP and insurance counted day by day over their cover period instead of all on the day paid">
+        <input type="checkbox" id="repSpread" checked style="width:auto" onchange="loadReport()"> spread renewals</label>
+    </div>
+    <div class="muted" id="repRange" style="font-size:13px;margin-top:6px"></div>
+    <div id="repStats" style="margin-top:12px"></div>
+    <div class="viz" id="repViz"></div>
+    <details style="margin-top:8px"><summary class="muted">Totals table</summary><div id="repTable" style="overflow-x:auto"></div></details>
+    <h3 style="margin:18px 0 6px" id="repEntriesTitle">Entries</h3>
+    <div id="repEntries"></div>
+  </div>
+</section>
+
+<section id="t-drives" class="hidden">
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <h3 style="margin:0">Drives</h3>
+      <div class="row">
+        <select id="drMonths" style="width:auto" onchange="loadDrives()"><option value="1">This month</option><option value="3">3 months</option>
+          <option value="12" selected>12 months</option></select>
+        <select id="drScope" style="width:auto" onchange="loadDrives()"><option value="one">This vehicle</option><option value="all">All vehicles</option></select>
+        <button class="btn sec small" onclick="refreshDrives()" id="drRefresh">↻ Update</button>
+      </div>
+    </div>
+    <p class="muted" style="margin:6px 0 0">Recorded from your phones' locations in Home Assistant and from the navigator, matched to the roads
+      actually driven (side trips and diversions included), with fuel estimated from the hills, speeds and trailer.</p>
+    <div id="drStats" style="margin-top:12px"></div>
+    <details style="margin-top:4px"><summary class="muted">By month</summary><div id="drMonthsTbl" style="overflow-x:auto"></div></details>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Regular routes</h3>
+    <p class="muted" style="margin-top:0">Places you keep driving between, found automatically: drive ends within ~250 m count as one place
+      (the car park, not the building). Make one a regular trip and the refuel planner counts it.</p>
+    <div id="drPairs"></div>
+  </div>
+  <div class="card hidden" id="drDetail">
+    <div class="row" style="justify-content:space-between"><h3 style="margin:0" id="drTitle">Drive</h3>
+      <button class="btn sec small" onclick="$('#drDetail').classList.add('hidden')">Close</button></div>
+    <div id="drMap" style="height:300px;border-radius:8px;margin:10px 0"></div>
+    <div id="drInfo"></div>
+    <form id="drForm" class="form" onsubmit="saveDrive(event)" style="margin-top:8px">
+      <input type="hidden" name="id">
+      <label>Vehicle <select name="vehicle_id" id="drVeh"></select></label>
+      <label>Notes <input name="notes"></label>
+      <label style="grid-column:1/-1"><input type="checkbox" name="excluded" style="width:auto"> Not driven by us (passenger, someone else's car): leave out of reports</label>
+      <div class="row"><button class="btn">Save</button></div>
+    </form>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Drive log</h3>
+    <div id="drList" class="clickable" style="overflow-x:auto"></div>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Fuel efficiency from real drives</h3>
+    <p class="muted" style="margin-top:0">Litres bought between full fill-ups compared with the model's estimate for the drives made in between.
+      Above 1 means this vehicle (or its driving) uses more than the model; the coverage column is how much of the odometer distance the log saw.</p>
+    <div id="drEff"></div>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Where drives come from</h3>
+    <p class="muted" style="margin-top:0">Phones with the Home Assistant app. For a phone, pick the car it's usually in (navigator sessions
+      and towing periods override it; you can change any drive). Tick "in the car" for a device that stays in one vehicle.
+      Tip: in the HA app, turn on High accuracy mode when connected to the car's Bluetooth for second-by-second tracks.</p>
+    <div id="drSources"></div>
+    <div class="row" style="margin-top:8px"><button class="btn" onclick="saveSources()">Save sources</button></div>
+  </div>
+</section>
+
+<section id="t-settings" class="hidden">
+  <div class="card">
+    <h3 style="margin-top:0">Renewal reminders</h3>
+    <p class="muted" style="margin-top:0">For registration, CTP, insurance and roadside cover recorded on the Costs tab (with a "cover to" date).
+      Each step reminds once; a renewal can set its own steps.</p>
+    <form id="nForm" class="form" onsubmit="saveNotify(event)">
+      <label>Remind this many days before <input name="remind_days" placeholder="30,7,1" required></label>
+      <label>Send at (hour of day) <input name="send_hour" type="number" min="0" max="23"></label>
+      <label style="grid-column:1/-1"><input type="checkbox" name="popup" style="width:auto"> Pop up in the app until dismissed</label>
+      <label style="grid-column:1/-1">Email to (comma-separated) <input name="email_to" placeholder="you@example.com"><span id="smtpNote" class="muted"></span></label>
+      <div style="grid-column:1/-1"><b>Phone notifications</b> <span class="muted">via the Home Assistant app</span><div id="haPhones" class="row" style="margin-top:6px"></div></div>
+      <div class="row" style="grid-column:1/-1"><button class="btn">Save</button>
+        <button type="button" class="btn sec" onclick="testNotify()">Send a test</button><span id="nTest" class="muted"></span></div>
+    </form>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Vehicle</h3>
+    <form id="vForm" class="form" onsubmit="saveVehicle(event)">
+      <label>Tank size (L) <input name="tank_litres" type="number" step="0.1" required></label>
+      <label>Keep in reserve (L) <input name="reserve_litres" type="number" step="0.1"></label>
+      <div style="grid-column:1/-1"><b>Fuels</b> <span class="muted">tick what the vehicle can take, put your favourite at the top
+        (↑↓), and say how many cents a litre more you'll pay for each over the one below it</span>
+        <div id="fuelPrefs"></div><input type="hidden" name="fuels"><p class="muted" id="fuelSummary" style="margin:4px 0 0"></p></div>
+      <label>Consumption override L/100km <input name="consumption_override" type="number" step="0.1"></label>
+      <label>Typical L/100km, used until fill-ups measure it <input name="consumption_guess" type="number" step="0.1"></label>
+      <label>km/day override <input name="km_per_day_override" type="number" step="0.1"></label>
+      <label>Towing uses extra fuel (%) — only used without a trailer profile <input name="towing_pct" type="number" step="1" placeholder="20"></label>
+      <label>Vehicle mass as driven (kg) <input name="mass_kg" type="number" step="10" min="500" placeholder="2600"></label>
+      <label>Drag area Cd×A (m²) <input name="drag_area_m2" type="number" step="0.05" min="0.3" placeholder="1.05"></label>
+      <div class="row"><button class="btn">Save vehicle</button></div>
+    </form>
+    <p class="muted" id="vInfo"></p>
+    <h4>Towing</h4>
+    <p class="muted">Switch <b>🚛 Towing</b> on (top of the page) while you tow. Fill-ups logged in LubeLogger during a towing period, or tagged <code>towing</code>, measure the real penalty. The planner trusts the measurement more as towing km build up (fully after 1,000 km).</p>
+    <div id="towInfo"></div>
+    <h4>Trailers</h4>
+    <p class="muted">The navigator works out fuel from the weight and air drag of the car plus trailer, and the hills on the route.
+      Mass is what it usually weighs loaded; leave Cd×A blank to estimate it from the type and size. The percentages show the
+      estimated extra fuel behind this vehicle.</p>
+    <div id="trailerList"></div>
+    <form id="trForm" class="form" onsubmit="saveTrailer(event)">
+      <input type="hidden" name="id">
+      <label>Name <input name="name" required placeholder="Enclosed 1500"></label>
+      <label>Type <select name="kind" id="trKind"></select></label>
+      <label>Usual loaded mass (kg) <input name="mass_kg" type="number" step="10" min="50" required></label>
+      <label>Width (m) <input name="width_m" type="number" step="0.05" min="0"></label>
+      <label>Height from ground (m) <input name="height_m" type="number" step="0.05" min="0"></label>
+      <label>Length (m) <input name="length_m" type="number" step="0.05" min="0"></label>
+      <label>Cd×A override (m²) <input name="drag_area_m2" type="number" step="0.05" min="0" placeholder="auto"></label>
+      <label>On hilly road I drive … km/h under the limit <input name="hill_drop_kmh" type="number" step="1" min="0" max="60" placeholder="auto"></label>
+      <label>On the steepest climbs … km/h under <input name="steep_drop_kmh" type="number" step="1" min="0" max="80" placeholder="auto (e.g. 40 = 70 in a 110)"></label>
+      <label>Notes <input name="notes"></label>
+      <div class="row"><button class="btn">Save trailer</button> <button type="button" class="btn sec" onclick="trailerForm()">New</button></div>
+    </form>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Add a vehicle</h3>
+    <p class="muted">Creates it in LubeLogger too, so its fill-ups are logged there and measure its real consumption.
+      On each phone, pick the vehicle at the top and tap ☆ to make it that phone's default (the navigator follows it).
+      After adding, set its fuels and preferences under Vehicle above.</p>
+    <form id="addVehForm" class="form" onsubmit="addVehicle(event)">
+      <label>Year <input name="year" type="number" min="1950" max="2100" required></label>
+      <label>Make <input name="make" required placeholder="Mazda"></label>
+      <label>Model <input name="model" required placeholder="CX-5"></label>
+      <label>Plate <input name="plate"></label>
+      <label>Engine <select name="fuel"><option value="petrol">Petrol</option><option value="diesel">Diesel</option></select></label>
+      <label>Tank size (L) <input name="tank_litres" type="number" step="1" min="10" required></label>
+      <label>Typical L/100km (until fill-ups measure it) <input name="consumption_guess" type="number" step="0.1" min="2"></label>
+      <label>Mass as driven (kg) <input name="mass_kg" type="number" step="10" placeholder="1500"></label>
+      <div class="row"><button class="btn">Add vehicle</button></div>
+    </form>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Live vehicle data (OBD2)</h3>
+    <p class="muted">Read the real fuel level (and odometer) from an OBD2 adapter so the plan doesn't have to estimate it.
+      Two ways in: a <b>cheap Bluetooth ELM327 + Torque Pro</b> (Android) uploading here, or a <b>WiCAN</b> (or anything else) whose
+      sensors are already in Home Assistant. Fill-ups are spotted automatically and can be logged to LubeLogger with the station's price.</p>
+    <form id="obdForm" class="form" onsubmit="saveObd(event)">
+      <label>Source <select name="mode" onchange="obdMode()">
+        <option value="ha">Home Assistant sensors (WiCAN etc.)</option>
+        <option value="torque">Torque Pro upload (Bluetooth adapter)</option></select></label>
+      <label>Enabled <select name="enabled"><option value="true">Yes</option><option value="false">No</option></select></label>
+      <label>Fuel sensor reads <select name="fuel_unit"><option value="">auto (% unless HA says L)</option><option value="%">percent</option><option value="L">litres</option></select></label>
+      <label>Sensor's 100% = litres <input name="sensor_capacity_litres" type="number" step="0.1" placeholder="tank size"></label>
+      <label class="o-ha">Fuel level entity <input name="fuel_entity" list="haEnt" placeholder="sensor.prado_fuel_level"></label>
+      <label class="o-ha">Odometer entity <input name="odometer_entity" list="haEnt" placeholder="optional"></label>
+      <label>Location entity <input name="location_entity" list="haEnt" placeholder="device_tracker.phone (for fill prices)"></label>
+      <label class="o-tq">Torque fuel PID <select name="torque_fuel_key"></select></label>
+      <label class="o-tq">Torque odometer PID <select name="torque_odometer_key"></select></label>
+      <label>Use readings as the fuel level <select name="auto_level"><option value="true">Yes</option><option value="false">No, just record</option></select></label>
+      <label class="o-tq">Publish to Home Assistant <select name="publish_to_ha"><option value="true">Yes</option><option value="false">No</option></select></label>
+      <datalist id="haEnt"></datalist>
+      <div class="row" style="grid-column:1/-1"><button class="btn">Save OBD2 settings</button>
+        <button type="button" class="btn sec" onclick="loadHaEntities()">Load HA entities</button></div>
+    </form>
+    <div id="obdInfo"></div>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Locations</h3>
+    <p class="muted">Places you drive between. The one marked <b>Home</b> is the centre for "stations near home" and the price-cycle market.</p>
+    <form id="lForm" class="form" onsubmit="saveLocation(event)">
+      <input type="hidden" name="id">
+      <label>Name <input name="name" required placeholder="Home, Work, Beach house…"></label>
+      <label style="grid-column:span 2">Find address <span class="row" style="flex-wrap:nowrap"><input name="address" placeholder="street, suburb" onkeydown="if(event.key==='Enter'){event.preventDefault();geocode();}">
+        <button type="button" class="btn small sec" onclick="geocode()">Search</button></span></label>
+      <label>Latitude <input name="lat" inputmode="decimal"></label>
+      <label>Longitude <input name="lon" inputmode="decimal"></label>
+      <label>Home? <select name="is_home"><option value="false">No</option><option value="true">Yes, this is home</option></select></label>
+      <label>Also known as <input name="aliases" placeholder="Gran's, Nan's place" title="Other names to find it by when typing a destination"></label>
+      <label>Icon <input name="icon" maxlength="8" placeholder="🏫" style="max-width:90px"></label>
+      <label>In the navigator <select name="pin"><option value="auto">Suggest when likely</option><option value="always">Always pinned</option>
+        <option value="never">Search only</option></select></label>
+      <div style="grid-column:1/-1" id="geoResults"></div>
+      <div class="row"><button class="btn">Save location</button><button type="button" class="btn sec" onclick="resetLocation()">Clear</button>
+        <span class="muted">Search an address or click the map to set the position.</span></div>
+    </form>
+    <table id="lList" style="margin-top:10px"></table>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Location pairs</h3>
+    <p class="muted">Routes between two locations, usable in both directions. Trips can use a pair, and Trip check on the Plan tab uses them.
+      <b>Get road route</b> fetches the real driving route from OpenStreetMap, so "stations on the way" follows the actual roads.</p>
+    <form id="pForm" class="form" onsubmit="savePair(event)">
+      <input type="hidden" name="id">
+      <label>From <select name="from_id" required></select></label>
+      <label>To <select name="to_id" required></select></label>
+      <label>Name (optional) <input name="name" placeholder="Home ⇄ Beach house"></label>
+      <label>Max detour km <input name="detour_km" type="number" step="0.1" value="1.5"></label>
+      <label>Distance km one way (optional) <input name="distance_km" type="number" step="0.1" placeholder="from road route"></label>
+      <label style="grid-column:1/-1">Go via (optional): one per line, <code>lat, lon, label</code>, or click the map while editing a pair
+        <textarea name="via" rows="2" placeholder="-34.05, 150.99, Lucas Heights"></textarea></label>
+      <div class="row"><button class="btn">Save pair</button><button type="button" class="btn sec" onclick="resetPair()">Clear</button></div>
+    </form>
+    <table id="pairList" style="margin-top:10px"></table>
+  </div>
+  <div class="card"><div id="setMap" style="height:380px;border-radius:8px"></div>
+    <div class="row" style="margin-top:6px"><span class="muted">Map clicks go to:</span>
+      <select id="clickTarget" style="width:auto"><option value="loc">the location form</option><option value="via">the pair's via points</option></select></div></div>
+  <div class="card">
+    <h3 style="margin-top:0">Planner</h3>
+    <form id="sForm" class="form" onsubmit="saveSettings(event)">
+      <label>Stations near home within km <input name="home_radius_km" type="number" step="0.5"></label>
+      <label>Market radius for cycles (km) <input name="market_radius_km" type="number"></label>
+      <label>Plan ahead (days) <input name="horizon_days" type="number" min="2" max="21"></label>
+      <label>Cost of a fuel stop ($) <input name="stop_penalty" type="number" step="0.1"></label>
+      <label>Smallest fill (L) <input name="min_fill_litres" type="number"></label>
+      <label>Road / straight-line factor <input name="road_factor" type="number" step="0.05"></label>
+      <label>Ignore prices older than (days) <input name="max_price_age_days" type="number" step="0.5"></label>
+      <label>Navigator: roundabout "straight through" within ± degrees <input name="roundabout_straight_deg" type="number" step="1" min="0" max="45"></label>
+      <div class="row"><button class="btn">Save settings</button></div>
+    </form>
+  </div>
+  <div class="card"><h3 style="margin-top:0">Data sources</h3><div id="status"></div></div>
+</section>
+</main>
+<footer id="foot" class="muted" style="text-align:center;font-size:12px;padding:8px 0 24px"></footer>
+
+<script>
+const API = location.pathname.replace(/\/[^/]*$/, '') + '/api';
+// small brand logo in line with a station name (brand site icon, or an initials badge for small independents)
+const logo = (brand, name) => `<img class="blogo" src="${API}/brand-logo?brand=${encodeURIComponent(brand || name || '')}" alt="" loading="lazy">`;
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const DAYS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+let vehicles = [], vid = null, settings = {}, status = {}, map, mapLayer;
+
+const TZ = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { return ''; } })();
+// Map tiles: the configured tile server first, then the fallback (OSM) if it fails.
+// Switches only when tiles error and none have loaded, so a single slow tile
+// doesn't flip it.
+const TILE_DEFAULTS = {tile_url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  fallback_tile_url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', attribution: '© OpenStreetMap contributors'};
+let tilesFellBack = false;
+function baseTiles(m) {
+  const cfg = {...TILE_DEFAULTS, ...((status && status.maps) || {})};
+  const opts = {maxZoom: 18, attribution: cfg.attribution};
+  if (tilesFellBack && cfg.fallback_tile_url) return L.tileLayer(cfg.fallback_tile_url, opts).addTo(m);
+  const layer = L.tileLayer(cfg.tile_url, opts).addTo(m);
+  let loaded = 0, errors = 0;
+  layer.on('tileload', () => { loaded++; });
+  layer.on('tileerror', () => {
+    errors++;
+    if (!tilesFellBack && cfg.fallback_tile_url && loaded === 0 && errors >= 3) {
+      tilesFellBack = true;
+      console.warn('tile server unreachable, using', cfg.fallback_tile_url);
+      m.removeLayer(layer);
+      L.tileLayer(cfg.fallback_tile_url, {...opts, attribution: cfg.attribution + ' (direct)'}).addTo(m);
+    }
+  });
+  return layer;
+}
+
+async function api(path, opts = {}) {
+  // The browser's time zone decides "now"/"today" for plans (server default is only a fallback).
+  const r = await fetch(API + path, {headers: {'Content-Type': 'application/json', ...(TZ ? {'X-Timezone': TZ} : {})}, ...opts});
+  if (!r.ok) { const t = await r.text(); let m = t; try { m = JSON.parse(t).detail; } catch {} throw new Error(m); }
+  return r.json();
+}
+function toast(msg, bad) { const d = document.createElement('div'); d.textContent = msg;
+  d.style.cssText = `position:fixed;bottom:20px;right:20px;padding:10px 16px;border-radius:8px;color:#fff;background:${bad?'#b42318':'#127a43'};z-index:9999`;
+  document.body.appendChild(d); setTimeout(() => d.remove(), 3500); }
+
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => show(b.dataset.t));
+function show(t) {
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+  document.querySelectorAll('main > section').forEach(s => s.classList.toggle('hidden', s.id !== 't-' + t));
+  history.replaceState(null, '', '#' + t);
+  ({plan: loadPlan, near: loadNear, discounts: loadDiscounts, trips: loadTrips, prices: loadPrices, costs: loadCosts, drives: loadDrives, settings: () => { loadSettings(); loadNotify(); }})[t]();
+}
+
+// Each device (phone, tablet, browser) remembers its own default vehicle; ?vehicle=ID in the
+// address sets it, e.g. a home-screen shortcut per person. The selector only switches this visit.
+function pickVehicle(list) {
+  const ids = list.map(v => v.id), q = +new URLSearchParams(location.search).get('vehicle');
+  if (ids.includes(q)) { localStorage.fuelwise_vehicle = q; return q; }
+  for (const k of [sessionStorage.fuelwise_vehicle, localStorage.fuelwise_vehicle]) if (ids.includes(+k)) return +k;
+  return ids[0] ?? null;
+}
+function renderDefault() { const b = $('#vDefault'); if (!b) return; const on = +localStorage.fuelwise_vehicle === vid;
+  b.textContent = on ? '★' : '☆'; b.title = on ? 'Default vehicle on this device' : 'Make this the default vehicle on this device'; }
+function setDeviceDefault() { localStorage.fuelwise_vehicle = vid; renderDefault();
+  toast(`${vehicles.find(v => v.id === vid)?.name || 'This vehicle'} now opens by default on this device`); }
+async function init() {
+  [settings, status] = await Promise.all([api('/settings'), api('/status')]);
+  $('#foot').innerHTML = `Fuelwise ${esc(status.version || '')} · free software (AGPL-3.0) · <a href="${esc(status.source_url || '#')}" target="_blank" rel="noopener" style="color:inherit">source code</a> · map data © OpenStreetMap contributors`;
+  $('#pf').innerHTML = Object.entries(status.fuels).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
+  try { vehicles = await api('/vehicles'); } catch (e) { $('#headline').textContent = e.message; }
+  vehicles = vehicles.filter(v => !v.is_electric);
+  $('#vehicle').innerHTML = vehicles.map(v => `<option value="${v.id}">${esc(v.name)} ${esc(v.plate || '')}</option>`).join('');
+  vid = pickVehicle(vehicles); $('#vehicle').value = vid ?? ''; renderTow(); renderDefault();
+  $('#vehicle').onchange = e => { vid = +e.target.value; sessionStorage.fuelwise_vehicle = vid; renderTow(true); renderDefault();
+    show(location.hash.slice(1) || 'plan'); };
+  api('/brands').then(b => $('#brandList').innerHTML = b.map(x => `<option value="${esc(x.brand)}">`).join(''));
+  const locs = await api('/locations');
+  if (!locs.some(l => l.is_home) && !settings.home_lat) { show('settings'); toast('Add your Home location first'); }
+  else if (vid && !vehicles.find(v => v.id === vid)?.settings?.tank_litres) { show('settings'); toast('Set the tank size first'); }
+  else show(location.hash.slice(1) || 'plan');
+  showReminders(false);
+}
+
+// ---------------- plan
+async function loadPlan() {
+  if (!vid) return;
+  loadLocPairs();
+  $('#headline').textContent = 'Working it out…';
+  loadFills();
+  let r;
+  try { r = await api('/recommendation?vehicle_id=' + vid); } catch (e) { $('#headline').textContent = e.message; return; }
+  if (!r.ok) { $('#headline').textContent = r.error; return; }
+  const v = r.vehicle;
+  $('#gen').textContent = `${v.name} · generated ${new Date(r.generated_at).toLocaleString()} · times in ${r.timezone || 'server time'}`;
+  $('#headline').innerHTML = (r.action === 'fill' ? '🟢 ' : '⏳ ') + esc(r.headline);
+  $('#warnings').innerHTML = r.warnings.map(w => `<div class="warn">⚠ ${esc(w)}</div>`).join('') +
+    (r.wholesale || []).map(c => wholesaleLine(c)).filter(Boolean).map(t => `<div class="muted" style="margin-top:6px">${t} <a href="#prices" onclick="show('prices');return false">why?</a></div>`).join('');
+  $('#stats').innerHTML = `
+    <div class="stat"><span class="muted">Tank (est.)</span><b>${v.level_litres} L · ${v.level_pct}%</b>
+      <div class="bar"><div style="width:${v.level_pct}%"></div></div><span class="muted" style="font-size:12px">${esc(v.level_basis)}</span></div>
+    <div class="stat"><span class="muted">Range above reserve</span><b>${v.range_km} km</b></div>
+    <div class="stat"><span class="muted">Consumption</span><b>${v.consumption_l_100km} L/100km</b><span class="muted" style="font-size:12px">${v.consumption_samples} full-to-full samples</span></div>
+    <div class="stat"><span class="muted">Towing</span><b>${v.towing ? '🚛 ' + Math.round((v.towing_factor - 1) * 100) + '% more fuel' : 'off'}</b><span class="muted" style="font-size:12px">${esc(v.towing_source || '')}</span></div>
+    <div class="stat"><span class="muted">Driving</span><b>${v.km_per_day} km/day</b><span class="muted" style="font-size:12px">${v.background_km_per_day} km/day outside saved trips</span></div>`;
+  $('#fills').innerHTML = '<tr><th>When</th><th>Where</th><th>Litres</th><th>Pump c/L</th><th>You pay c/L</th><th>Cost</th><th>Discounts</th></tr>' +
+    (r.fills.length ? r.fills.map(f => `<tr><td>${dayLabel(f.date)}${f.stage === 'en route' ? ' <span class="pill">en route</span>' : ''}</td>
+      <td>${logo(f.brand, f.station)}<b>${esc(f.station)}</b><br><span class="muted">${esc(f.address || '')}</span></td>
+      <td>${f.to_full ? 'fill (~' + Math.round(f.litres) + ')' : Math.round(f.litres)}</td>
+      <td>${f.price}${f.forecast ? ' <span class="muted">(forecast)</span>' : ''}</td><td><b>${f.effective_cpl}</b></td>
+      <td>$${f.cost.toFixed(2)}</td><td>${f.discounts.map(d => `<span class="pill">${esc(d)}</span>`).join('')}</td></tr>`).join('')
+      : '<tr><td colspan="7" class="muted">No fills needed in the planning window.</td></tr>');
+  $('#saving').textContent = r.estimated_saving > 0 ? `Compared with filling to full at a typical nearby price whenever you run low, this plan saves about $${r.estimated_saving.toFixed(2)} over the window.` : '';
+  chart(r.projection, v.tank_litres, v.reserve_litres, r.fills);
+  $('#market').innerHTML = r.markets.length ? r.markets.map(m => `<p><b>${esc(m.fuel)} · ${esc(m.market)}</b>: ${m.today_median ?? '–'} c/L median today.
+    Model: <span class="pill">${m.model}</span><span class="pill">${m.confidence} confidence</span> ${esc(m.note)}
+    ${m.model === 'cycle' ? `<br>Day ${m.days_since_trough} of a ~${m.period_days}-day cycle. ${m.next_rise_in_days ? `<span class="warn">Restoration (price jump) expected in about ${m.next_rise_in_days} day(s).</span>` : ''}` : ''}
+    <br><span class="muted">${m.history_days} days of history collected. Forecasts sharpen after 4 to 6 weeks.</span></p>`).join('') : '<p class="muted">No market data yet.</p>';
+  $('#cheap').innerHTML = '<tr><th>Station</th><th>Fuel</th><th>km</th><th>Pump</th><th>You pay</th><th>Updated</th></tr>' + r.cheapest_now.map(c =>
+    `<tr><td>${logo(c.brand, c.station)}<b>${esc(c.station)}</b> <span class="muted">${esc(c.brand)}</span><br><span class="muted">${esc(c.address || '')}</span></td><td>${c.fuel}</td><td>${c.km_from_home}</td>
+     <td>${c.price.toFixed(1)}</td><td><b>${c.effective_cpl}</b> ${c.discounts.map(d => `<span class="pill">${esc(d)}</span>`).join('')}</td><td class="muted">${ago(c.updated)}</td></tr>`).join('');
+}
+function dayLabel(iso) { const d = new Date(iso + 'T00:00'); const t = new Date(); t.setHours(0,0,0,0);
+  const n = Math.round((d - t) / 864e5); return n === 0 ? '<b>Today</b>' : n === 1 ? 'Tomorrow' : d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short'}); }
+function ago(ts) { if (!ts) return ''; const m = (Date.now() - new Date(ts)) / 6e4; return m < 90 ? Math.round(m) + ' min ago' : m < 2880 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; }
+function chart(pts, tank, reserve, fills) {
+  const W = 1000, H = 180, P = 28, n = pts.length; if (!n) { $('#chart').innerHTML = ''; return; }
+  const x = i => P + i * (W - 2 * P) / Math.max(1, n - 1), y = l => H - P - Math.max(0, l) / tank * (H - 2 * P);
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.level).toFixed(1)}`).join('');
+  let labels = '', lastDate = '';
+  pts.forEach((p, i) => { if (p.date !== lastDate) { lastDate = p.date; labels += `<text x="${x(i)}" y="${H - 8}" text-anchor="middle">${DAYS[(new Date(p.date + 'T00:00').getDay() + 6) % 7]}</text>`; } });
+  $('#chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Projected fuel level">
+    <line x1="${P}" x2="${W - P}" y1="${y(reserve)}" y2="${y(reserve)}" stroke="var(--warn)" stroke-dasharray="4 4"/>
+    <text x="${W - P}" y="${y(reserve) - 4}" text-anchor="end">reserve ${reserve} L</text>
+    <line x1="${P}" x2="${W - P}" y1="${y(tank)}" y2="${y(tank)}" stroke="var(--line)"/><text x="${P}" y="${y(tank) - 4}">${tank} L</text>
+    <path d="${line}" fill="none" stroke="var(--acc)" stroke-width="2.5"/>${labels}</svg>`;
+}
+async function setLevel() {
+  const body = {}; if ($('#lvlL').value) body.litres = +$('#lvlL').value; else if ($('#lvlPct').value) body.percent = +$('#lvlPct').value; else return;
+  try { await api(`/vehicles/${vid}/level`, {method: 'POST', body: JSON.stringify(body)}); toast('Saved'); loadPlan(); } catch (e) { toast(e.message, 1); }
+}
+
+// ---------------- discounts
+function dScope() { const s = $('#dForm').scope.value; document.querySelector('.d-brand').classList.toggle('hidden', s !== 'brand'); document.querySelector('.d-station').classList.toggle('hidden', s !== 'station'); }
+let stTimer;
+function stationSearch(q) { clearTimeout(stTimer); stTimer = setTimeout(async () => {
+  const rows = await api('/stations?limit=40&q=' + encodeURIComponent(q)); const seen = new Set();
+  $('#stationPick').innerHTML = rows.filter(r => !seen.has(r.id) && seen.add(r.id)).map(r => `<option value="${esc(r.id)}">${esc(r.name)}: ${esc(r.address || '')}</option>`).join(''); }, 250); }
+async function loadDiscounts() {
+  const rows = await api('/discounts');
+  $('#dList').innerHTML = '<tr><th>Discount</th><th>Where</th><th>Value</th><th>Conditions</th><th>Uses</th><th></th></tr>' + rows.map(d => `<tr class="${d.active ? '' : 'muted'}">
+    <td><b>${esc(d.name)}</b>${d.stackable ? ' <span class="pill">stacks</span>' : ''}${d.active ? '' : ' <span class="pill">inactive</span>'}<br><span class="muted">${esc(d.notes || '')}</span></td>
+    <td>${d.scope === 'brand' ? esc(d.brand) : d.scope === 'station' ? esc(d.station_name || d.station_id) + '<br><span class="muted">' + esc(d.station_address || '') + '</span>' : 'Any station'}</td>
+    <td>${[d.cents_off ? d.cents_off + ' c/L' : '', d.percent_off ? d.percent_off + '%' : '', d.fixed_off ? '$' + d.fixed_off : ''].filter(Boolean).join(' + ')}</td>
+    <td class="muted">${[d.fuels, d.weekdays ? d.weekdays.split(',').map(i => DAYS[i]).join('/') : '', d.min_litres ? '≥' + d.min_litres + ' L' : '', d.max_litres ? '≤' + d.max_litres + ' L' : '', d.min_spend ? 'spend ≥$' + d.min_spend : '', d.valid_until ? 'until ' + d.valid_until : '', d.valid_from ? 'from ' + d.valid_from : ''].filter(Boolean).join(' · ')}</td>
+    <td>${d.uses_remaining ?? '∞'}</td>
+    <td class="row">${d.uses_remaining != null && d.uses_remaining > 0 ? `<button class="btn small" onclick="useDiscount(${d.id})">Used one</button>` : ''}
+      <button class="btn small sec" onclick='editDiscount(${JSON.stringify(d).replace(/'/g, "&#39;")})'>Edit</button>
+      <button class="btn small sec" onclick="delDiscount(${d.id})">✕</button></td></tr>`).join('');
+}
+function formData(f) { const o = {}; new FormData(f).forEach((v, k) => o[k] = v); return o; }
+const numOrNull = v => v === '' || v == null ? null : +v;
+async function saveDiscount(e) {
+  e.preventDefault(); const o = formData(e.target);
+  const body = {name: o.name, scope: o.scope, brand: o.brand || null, station_id: o.scope === 'station' ? o.station_id : null,
+    cents_off: +o.cents_off || 0, percent_off: +o.percent_off || 0, fixed_off: +o.fixed_off || 0, min_spend: +o.min_spend || 0,
+    min_litres: +o.min_litres || 0, max_litres: numOrNull(o.max_litres), fuels: o.fuels.toUpperCase().replace(/\s/g, '') || null,
+    weekdays: o.weekdays.replace(/\s/g, '') || null, valid_from: o.valid_from || null, valid_until: o.valid_until || null,
+    uses_remaining: o.uses_remaining === '' ? null : +o.uses_remaining, stackable: o.stackable === 'true', notes: o.notes || null, active: true};
+  try { await api('/discounts' + (o.id ? '/' + o.id : ''), {method: o.id ? 'PUT' : 'POST', body: JSON.stringify(body)}); toast('Saved'); resetDiscount(); loadDiscounts(); } catch (err) { toast(err.message, 1); }
+}
+function editDiscount(d) { const f = $('#dForm'); resetDiscount();
+  for (const k of ['id','name','scope','brand','cents_off','percent_off','fixed_off','min_spend','min_litres','max_litres','fuels','weekdays','valid_from','valid_until','uses_remaining','notes']) if (f[k]) f[k].value = d[k] ?? '';
+  f.stackable.value = d.stackable ? 'true' : 'false';
+  if (d.station_id) $('#stationPick').innerHTML = `<option value="${esc(d.station_id)}">${esc(d.station_name || d.station_id)}</option>`;
+  dScope(); $('#dTitle').textContent = 'Edit discount'; scrollTo(0, 0); }
+function resetDiscount() { $('#dForm').reset(); $('#dForm').id.value = ''; $('#dTitle').textContent = 'Add a discount'; dScope(); }
+async function useDiscount(id) { await api(`/discounts/${id}/use`, {method: 'POST'}); loadDiscounts(); }
+async function delDiscount(id) { if (confirm('Delete this discount?')) { await api('/discounts/' + id, {method: 'DELETE'}); loadDiscounts(); } }
+
+// ---------------- trips
+function tRoute() { const p = !!$('#tForm').pair_id.value; document.querySelector('.t-pair').classList.toggle('hidden', !p); document.querySelector('.t-wps').classList.toggle('hidden', p); drawWaypoints(); }
+function tKind() { const s = $('#tForm').kind.value === 'special'; document.querySelectorAll('.t-spec').forEach(e => e.classList.toggle('hidden', !s)); document.querySelector('.t-reg').classList.toggle('hidden', s); }
+function ensureMap() {
+  if (map || typeof L === 'undefined') return;
+  const c = settings.home_lat ? [+settings.home_lat, +settings.home_lon] : [-27.47, 153.02];
+  map = L.map('map').setView(c, 10);
+  baseTiles(map);
+  mapLayer = L.layerGroup().addTo(map);
+  map.on('click', e => { const ta = $('#tForm').waypoints; ta.value = (ta.value.trim() ? ta.value.trim() + '\n' : '') + `${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)}`; drawWaypoints(); });
+  $('#tForm').waypoints.addEventListener('input', drawWaypoints);
+}
+function parseWps(text) { return text.split('\n').map(l => l.split(',').map(s => s.trim())).filter(p => p.length >= 2 && !isNaN(+p[0]) && !isNaN(+p[1])).map(p => [+p[0], +p[1], p.slice(2).join(',')]); }
+async function drawWaypoints() { if (!mapLayer) return; mapLayer.clearLayers();
+  const pid = $('#tForm').pair_id.value;
+  if (pid) { const r = await api(`/pairs/${pid}/path?reverse=${$('#tForm').reverse.value}`); const pl = L.polyline(r.path, {weight: 4}).addTo(mapLayer); map.fitBounds(pl.getBounds(), {padding: [20, 20]}); return; }
+  const home = settings.home_lat ? [[+settings.home_lat, +settings.home_lon]] : [];
+  const pts = home.concat(parseWps($('#tForm').waypoints.value).map(p => [p[0], p[1]]));
+  if ($('#tForm').round_trip.value === 'true' && home.length && pts.length > 1) pts.push(home[0]);
+  pts.forEach(p => L.circleMarker(p, {radius: 5}).addTo(mapLayer)); if (pts.length > 1) L.polyline(pts).addTo(mapLayer); }
+async function loadTrips() {
+  await loadLocPairs(); ensureMap(); $('#tForm').reverse.onchange = drawWaypoints; setTimeout(() => map && map.invalidateSize(), 50);
+  const rows = await api('/trips');
+  $('#tList').innerHTML = '<tr><th>Trip</th><th>When</th><th>Distance</th><th></th></tr>' + rows.map(t => `<tr class="${t.active ? '' : 'muted'}">
+    <td><b>${esc(t.name)}</b> <span class="pill">${t.kind}</span>${t.towing ? ' <span class="pill">🚛 towing</span>' : ''}<br><span class="muted">${t.pair_id ? (t.reverse ? esc(t.to_name) + ' → ' + esc(t.from_name) : esc(t.from_name) + ' → ' + esc(t.to_name)) : t.waypoints.map(w => esc(w[2] || w[0].toFixed(3) + ',' + w[1].toFixed(3))).join(' → ')}</span></td>
+    <td>${t.kind === 'regular' ? (t.weekdays || '').split(',').map(i => DAYS[i]).join(' ') : esc(t.date) + (t.end_date ? ' → ' + esc(t.end_date) : '')}</td>
+    <td>${t.distance_km ? t.distance_km + ' km' + (t.round_trip ? ' ×2' : '') : t.pair_id ? 'from pair' + (t.round_trip ? ' ×2' : '') : 'from waypoints'}</td>
+    <td class="row"><button class="btn small sec" onclick='editTrip(${JSON.stringify(t).replace(/'/g, "&#39;")})'>Edit</button>
+      <button class="btn small sec" onclick="delTrip(${t.id})">✕</button></td></tr>`).join('');
+}
+async function saveTrip(e) {
+  e.preventDefault(); const o = formData(e.target);
+  const body = {name: o.name, kind: o.kind, vehicle_id: null, weekdays: o.kind === 'regular' ? o.weekdays.replace(/\s/g, '') : null,
+    date: o.kind === 'special' ? o.date : null, end_date: o.kind === 'special' ? (o.end_date || null) : null,
+    round_trip: o.round_trip === 'true', distance_km: numOrNull(o.distance_km), detour_km: +o.detour_km || 2,
+    waypoints: o.pair_id ? [] : parseWps(o.waypoints), pair_id: o.pair_id ? +o.pair_id : null, reverse: o.reverse === 'true', towing: o.towing === 'true', active: true};
+  try { await api('/trips' + (o.id ? '/' + o.id : ''), {method: o.id ? 'PUT' : 'POST', body: JSON.stringify(body)}); toast('Saved'); resetTrip(); loadTrips(); } catch (err) { toast(err.message, 1); }
+}
+function editTrip(t) { const f = $('#tForm'); resetTrip();
+  for (const k of ['id','name','kind','weekdays','date','end_date','distance_km','detour_km']) f[k].value = t[k] ?? '';
+  f.round_trip.value = t.round_trip ? 'true' : 'false'; f.waypoints.value = t.waypoints.map(w => w.join(', ')).join('\n');
+  f.pair_id.value = t.pair_id || ''; f.reverse.value = t.reverse ? 'true' : 'false'; f.towing.value = t.towing ? 'true' : 'false';
+  tKind(); tRoute(); drawWaypoints(); $('#tTitle').textContent = 'Edit trip'; scrollTo(0, 0); }
+function resetTrip() { $('#tForm').reset(); $('#tForm').id.value = ''; $('#tTitle').textContent = 'Add a trip'; tKind(); tRoute(); }
+async function delTrip(id) { if (confirm('Delete this trip?')) { await api('/trips/' + id, {method: 'DELETE'}); loadTrips(); } }
+
+// ---------------- prices
+// ---------------- wholesale trend
+const ARROW = {up: '⬆', down: '⬇', steady: '➡'};
+const fmtC = v => v == null ? '–' : (v > 0 ? '+' : '') + v.toFixed(1);
+function wholesaleLine(c) {
+  if (!c.ok || c.pump_next_7d == null) return '';
+  const what = c.product === 'diesel' ? 'Diesel' : 'Petrol';
+  const verb = c.direction === 'up' ? 'likely to rise' : c.direction === 'down' ? 'likely to fall' : 'likely to hold steady';
+  return `${ARROW[c.direction]} <b>${what}</b> in ${esc(c.city)} ${verb}: about <b>${fmtC(c.pump_next_7d)} c/L</b> at the pump over the next week (${esc(c.confidence)} confidence).`;
+}
+function sparkline(series, key, w = 300, h = 60, color = '#3e8bff') {
+  const pts = series.filter(p => p[key] != null); if (pts.length < 2) return '';
+  const ys = pts.map(p => p[key]), lo = Math.min(...ys), hi = Math.max(...ys), span = hi - lo || 1;
+  const d = pts.map((p, i) => `${(i / (pts.length - 1) * w).toFixed(1)},${(h - 4 - (p[key] - lo) / span * (h - 8)).toFixed(1)}`).join(' ');
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="width:100%;height:${h}px"><polyline fill="none" stroke="${color}" stroke-width="2" points="${d}"/></svg>
+    <div class="row muted" style="font-size:12px;justify-content:space-between"><span>${pts[0].day} · ${ys[0].toFixed(1)}</span><span>${lo.toFixed(1)}–${hi.toFixed(1)}</span><span>${pts[pts.length - 1].day} · ${ys[ys.length - 1].toFixed(1)}</span></div>`;
+}
+async function loadWholesale() {
+  const city = $('#wCity').value;
+  let r; try { r = await api(`/wholesale?vehicle_id=${vid || ''}${city ? '&city=' + encodeURIComponent(city) : ''}`); }
+  catch (e) { $('#wCards').innerHTML = `<p class="warn">${esc(e.message)}</p>`; return; }
+  if (!$('#wCity').options.length) $('#wCity').innerHTML = '<option value="">Home state</option>' + r.cities.map(c => `<option>${c}</option>`).join('');
+  $('#wCards').innerHTML = r.cards.map(c => {
+    if (!c.ok) return `<p class="muted">${esc(c.fuel)}: ${esc(c.why || 'no data')}</p>`;
+    const m = c.model || {}, rt = c.retail;
+    return `<div style="border-top:1px solid #e5e7eb;padding-top:10px;margin-top:10px">
+      <p style="margin:0 0 6px">${wholesaleLine(c) || `<b>${c.product}</b> ${esc(c.city)}: not enough data for an outlook`}</p>
+      <table>
+        <tr><th>Terminal gate price</th><td><b>${c.tgp.toFixed(1)} c/L</b> on ${c.tgp_day}${c.stale_days > 3 ? ` <span class="warn">(${c.stale_days} days old)</span>` : ''} · last 7 days ${fmtC(c.tgp_change_7d)}</td></tr>
+        <tr><th>Brent crude in A$</th><td>${c.crude_cpl ?? '–'} c/L incl. GST · last 7 days ${fmtC(c.crude_change_7d)}</td></tr>
+        <tr><th>Expected TGP move, next 7 days</th><td>${fmtC(c.tgp_next_7d)} c/L</td></tr>
+        ${rt ? `<tr><th>Pump vs TGP (${esc(c.fuel)})</th><td>median ${rt.retail_median} c/L across ${rt.stations} stations: margin ${fmtC(rt.margin_now)} c/L${rt.margin_typical != null ? `, usually ${fmtC(rt.margin_typical)}` : ` (usual margin needs 10+ days of history, have ${rt.history_days})`}</td></tr>` : ''}
+        <tr><th>Track record</th><td class="muted">${m.direction_hit_rate != null ? `called the TGP's direction right ${Math.round(m.direction_hit_rate * 100)}% of the time over ${m.direction_cases} clear moves since ${m.test_from}; typical error ${m.mae} c/L (vs ${m.mae_no_change} assuming no change)` : esc(m.why || '–')}</td></tr>
+      </table>
+      <div class="muted" style="font-size:12px;margin-top:8px">TGP, last 120 days</div>${sparkline(c.series, 'tgp')}
+      <div class="muted" style="font-size:12px;margin-top:4px">Brent crude, A$ c/L</div>${sparkline(c.series, 'crude', 300, 40, '#f5a524')}
+    </div>`; }).join('') +
+    `<p class="muted" style="font-size:12px">Sources: <a href="https://aip.com.au/resources/historical-ulp-and-diesel-tgp-data/" target="_blank">AIP terminal gate prices</a>,
+      Brent and AUD/USD from FRED, latest AUD rate from Frankfurter (ECB). ${r.status && r.status.last_ok ? 'Updated ' + ago(r.status.last_ok) + '.' : ''}
+      ${r.status && r.status.last_error ? `<span class="warn">${esc(r.status.last_error)}</span>` : ''}
+      <button class="btn small sec" onclick="refreshWholesale(this)">Refresh now</button></p>`;
+}
+async function refreshWholesale(b) { b.disabled = true; b.textContent = 'Refreshing… (takes a few minutes)';
+  try { const r = await api('/wholesale/refresh', {method: 'POST'}); toast(r.errors.length ? r.errors.join('; ') : 'Wholesale data updated', r.errors.length); loadWholesale(); }
+  catch (e) { toast(e.message, 1); b.disabled = false; } }
+
+async function loadPrices() {
+  loadWholesale();
+  const rows = await api(`/stations?limit=80&fuel=${$('#pf').value}&q=${encodeURIComponent($('#pq').value)}`);
+  $('#pList').innerHTML = '<tr><th>Station</th><th>Fuel</th><th>c/L</th><th>km</th><th>Updated</th><th></th></tr>' + rows.map(r => `<tr>
+    <td>${logo(r.brand, r.name)}<b>${esc(r.name)}</b> <span class="muted">${esc(r.brand)}</span><br><span class="muted">${esc(r.address || '')}</span></td>
+    <td>${r.fuel || ''}</td><td>${r.price ? r.price.toFixed(1) : '–'}</td><td>${r.km ?? ''}</td><td class="muted">${ago(r.reported_at)}</td>
+    <td><button class="btn small sec" onclick='discountFor(${JSON.stringify({id: r.id, name: r.name, brand: r.brand}).replace(/'/g, "&#39;")})'>+ discount</button></td></tr>`).join('');
+}
+function discountFor(s) { show('discounts'); resetDiscount(); const f = $('#dForm'); f.scope.value = 'station';
+  $('#stationPick').innerHTML = `<option value="${esc(s.id)}">${esc(s.name)}</option>`; f.name.value = s.name + ' discount'; dScope(); }
+
+// ---------------- locations & pairs
+let locations = [], pairs = [], setMap, setLayer;
+async function loadLocPairs() {
+  [locations, pairs] = await Promise.all([api('/locations'), api('/pairs')]);
+  const opts = locations.map(l => `<option value="${l.id}">${esc(l.name)}${l.is_home ? ' (home)' : ''}</option>`).join('');
+  $('#pForm').from_id.innerHTML = opts; $('#pForm').to_id.innerHTML = opts;
+  const pairOpts = pairs.map(p => `<option value="${p.id}">${esc(p.label)}</option>`).join('');
+  $('#tForm').pair_id.innerHTML = '<option value="">Custom waypoints from home</option>' + pairOpts;
+  $('#rcPair').innerHTML = pairOpts || '<option value="">Add a location pair in Settings</option>';
+  $('#rcDest').innerHTML = locations.map(l => `<option value="${l.id}">${esc(l.name)}</option>`).join('') || '<option value="">Add locations in Settings</option>';
+}
+function renderLocPairs() {
+  $('#lList').innerHTML = '<tr><th>Location</th><th>Position</th><th></th></tr>' + locations.map(l => `<tr>
+    <td>${l.icon ? esc(l.icon) + ' ' : ''}<b>${esc(l.name)}</b> ${l.is_home ? '<span class="pill">🏠 home</span>' : ''}${l.pin === 'always' ? '<span class="pill">📌 pinned</span>' : l.pin === 'never' ? '<span class="pill">search only</span>' : ''}
+      <br><span class="muted">${esc([l.aliases ? 'aka ' + l.aliases : '', l.address || ''].filter(Boolean).join(' · '))}</span></td>
+    <td class="muted">${l.lat.toFixed(5)}, ${l.lon.toFixed(5)}</td>
+    <td class="row"><button class="btn small sec" onclick='editLocation(${JSON.stringify(l).replace(/'/g, "&#39;")})'>Edit</button>
+      ${l.is_home ? '' : `<button class="btn small sec" onclick="makeHome(${l.id})">Make home</button>`}
+      <button class="btn small sec" onclick="delLocation(${l.id})">✕</button></td></tr>`).join('');
+  $('#pairList').innerHTML = '<tr><th>Pair</th><th>Distance</th><th>Route</th><th></th></tr>' + pairs.map(p => `<tr>
+    <td><b>${esc(p.label)}</b><br><span class="muted">${esc(p.from_name)} → ${p.via.map(v => esc(v[2] || v[0].toFixed(3) + ',' + v[1].toFixed(3)) + ' → ').join('')}${esc(p.to_name)}</span></td>
+    <td>${p.distance_km ? p.distance_km + ' km' : '<span class="muted">straight line</span>'}</td>
+    <td>${p.route_source === 'osrm' ? '<span class="good">road route</span>' : p.route_source === 'manual' ? 'manual km' : '<span class="muted">straight lines</span>'}</td>
+    <td class="row"><button class="btn small" onclick="fetchRoute(${p.id})">Get road route</button>
+      <button class="btn small sec" onclick="showPair(${p.id})">Show</button>
+      <button class="btn small sec" onclick='editPair(${JSON.stringify(p).replace(/'/g, "&#39;")})'>Edit</button>
+      <button class="btn small sec" onclick="delPair(${p.id})">✕</button></td></tr>`).join('');
+  drawSetMap();
+}
+function ensureSetMap() {
+  if (setMap || typeof L === 'undefined') return;
+  const h = locations.find(l => l.is_home); setMap = L.map('setMap').setView(h ? [h.lat, h.lon] : [-33.87, 151.21], 9);
+  baseTiles(setMap);
+  setLayer = L.layerGroup().addTo(setMap);
+  setMap.on('click', e => {
+    const lat = e.latlng.lat.toFixed(5), lon = e.latlng.lng.toFixed(5);
+    if ($('#clickTarget').value === 'via') { const ta = $('#pForm').via; ta.value = (ta.value.trim() ? ta.value.trim() + '\n' : '') + `${lat}, ${lon}`; }
+    else { $('#lForm').lat.value = lat; $('#lForm').lon.value = lon; }
+    drawSetMap();
+  });
+}
+function drawSetMap(extraPath) {
+  if (!setLayer) return; setLayer.clearLayers(); const pts = [];
+  locations.forEach(l => { pts.push([l.lat, l.lon]); L.marker([l.lat, l.lon], {title: l.name}).bindTooltip(l.name + (l.is_home ? ' 🏠' : '')).addTo(setLayer); });
+  const f = $('#lForm'); if (f.lat.value && f.lon.value) L.circleMarker([+f.lat.value, +f.lon.value], {radius: 8, color: '#d92d20'}).addTo(setLayer);
+  parseWps($('#pForm').via.value).forEach(v => L.circleMarker([v[0], v[1]], {radius: 5, color: '#7a5af8'}).addTo(setLayer));
+  if (extraPath) { const pl = L.polyline(extraPath, {weight: 4}).addTo(setLayer); setMap.fitBounds(pl.getBounds(), {padding: [20, 20]}); }
+  else if (pts.length > 1) setMap.fitBounds(pts, {padding: [30, 30], maxZoom: 12});
+}
+let geoHits = [];
+async function geocode() {
+  const q = $('#lForm').address.value.trim(); if (!q) return false;
+  $('#geoResults').innerHTML = '<span class="muted">Searching…</span>';
+  try { geoHits = await api('/geocode?q=' + encodeURIComponent(q));
+    if (!geoHits.length) { $('#geoResults').innerHTML = '<span class="warn">No match. Try fewer words, or click the map.</span>'; return false; }
+    pickGeo(0);  // use the best match straight away; alternatives stay listed below
+    return true;
+  } catch (e) { $('#geoResults').innerHTML = `<span class="warn">${esc(e.message)}</span>`; return false; }
+}
+function pickGeo(i) {
+  const x = geoHits[i], f = $('#lForm'); if (!x) return;
+  f.lat.value = x.lat.toFixed(5); f.lon.value = x.lon.toFixed(5);
+  if (!f.name.value) f.name.value = x.name.split(',')[0];
+  $('#geoResults').innerHTML = `<div class="good">✓ Using: ${esc(x.name)}</div>` + (geoHits.length > 1 ?
+    '<div class="muted" style="margin-top:4px">Not right? Pick another:</div>' + geoHits.map((h, j) => j === i ? '' :
+      `<div><button type="button" class="btn small sec" style="margin:2px 0;text-align:left" onclick="pickGeo(${j})">${esc(h.name)}</button></div>`).join('') : '');
+  drawSetMap(); if (setMap) setMap.setView([x.lat, x.lon], 15);
+}
+async function saveLocation(e) { e.preventDefault();
+  if ((!e.target.lat.value || !e.target.lon.value) && e.target.address.value.trim()) { if (!await geocode()) return; }
+  const o = formData(e.target);
+  if (!o.lat || !o.lon) { toast('Search an address or click the map to set the position', 1); return; }
+  const body = {name: o.name, lat: +o.lat, lon: +o.lon, address: o.address || null, is_home: o.is_home === 'true',
+    aliases: o.aliases || null, icon: o.icon || null, pin: o.pin || 'auto'};
+  try { await api('/locations' + (o.id ? '/' + o.id : ''), {method: o.id ? 'PUT' : 'POST', body: JSON.stringify(body)}); toast('Saved'); resetLocation(); await loadLocPairs(); renderLocPairs(); } catch (err) { toast(err.message, 1); } }
+function editLocation(l) { const f = $('#lForm'); for (const k of ['id','name','lat','lon','address','aliases','icon']) f[k].value = l[k] ?? ''; f.pin.value = l.pin || 'auto'; f.is_home.value = l.is_home ? 'true' : 'false'; $('#clickTarget').value = 'loc'; drawSetMap(); setMap && setMap.setView([l.lat, l.lon], 13); }
+function resetLocation() { $('#lForm').reset(); $('#lForm').id.value = ''; $('#geoResults').innerHTML = ''; drawSetMap(); }
+async function makeHome(id) { const l = locations.find(x => x.id === id); await api('/locations/' + id, {method: 'PUT', body: JSON.stringify({...l, is_home: true})}); await loadLocPairs(); renderLocPairs(); }
+async function delLocation(id) { if (!confirm('Delete this location?')) return; try { await api('/locations/' + id, {method: 'DELETE'}); await loadLocPairs(); renderLocPairs(); } catch (e) { toast(e.message, 1); } }
+async function savePair(e) { e.preventDefault(); const o = formData(e.target);
+  const body = {name: o.name || null, from_id: +o.from_id, to_id: +o.to_id, via: parseWps(o.via), distance_km: numOrNull(o.distance_km), detour_km: +o.detour_km || 1.5};
+  try { const r = await api('/pairs' + (o.id ? '/' + o.id : ''), {method: o.id ? 'PUT' : 'POST', body: JSON.stringify(body)});
+    toast('Saved, fetching road route…'); resetPair(); if (!body.distance_km) await fetchRoute(r.id, true); await loadLocPairs(); renderLocPairs(); } catch (err) { toast(err.message, 1); } }
+function editPair(p) { const f = $('#pForm'); for (const k of ['id','name','from_id','to_id','detour_km']) f[k].value = p[k] ?? '';
+  f.distance_km.value = p.route_source === 'manual' ? p.distance_km : ''; f.via.value = p.via.map(v => v.join(', ')).join('\n'); $('#clickTarget').value = 'via'; drawSetMap(); }
+function resetPair() { $('#pForm').reset(); $('#pForm').id.value = ''; drawSetMap(); }
+async function delPair(id) { if (!confirm('Delete this pair?')) return; try { await api('/pairs/' + id, {method: 'DELETE'}); await loadLocPairs(); renderLocPairs(); } catch (e) { toast(e.message, 1); } }
+async function fetchRoute(id, quiet) { try { const r = await api(`/pairs/${id}/route`, {method: 'POST'}); toast(`Road route: ${r.distance_km} km, ~${r.duration_min} min`);
+  if (!quiet) { await loadLocPairs(); renderLocPairs(); } showPair(id); } catch (e) { toast(e.message, 1); } }
+async function showPair(id) { const r = await api(`/pairs/${id}/path`); drawSetMap(r.path); }
+
+// ---------------- trip check
+function renderRouteCheck(r) {
+    $('#rcOut').innerHTML = `<p class="headline" style="font-size:17px">${esc(r.recommendation)}</p>
+      <p class="muted">${esc(r.from)} → ${esc(r.to)}: ${r.route_km} km${r.duration_min ? ', ~' + r.duration_min + ' min' : ''}. Safe range ${r.safe_range_km} km (keeps a buffer).</p>
+      ${r.gaps.map(g => `<div class="warn">⚠ No fuel for ${g.length_km} km (${g.from_km}–${g.to_km} km)${g.last_station_before ? `. Last stop before it: ${esc(g.last_station_before)}` : ''}</div>`).join('')}
+      <table style="margin-top:8px"><tr><th>km</th><th>Station</th><th>Pump</th><th>You pay</th><th></th></tr>${r.stations.map(s => `<tr class="${s.reachable ? '' : 'muted'}">
+        <td>${Math.round(s.km)}</td><td>${logo(s.brand, s.station)}<b>${esc(s.station)}</b> <span class="muted">${esc(s.brand)} · ${s.off_route_km} km off route</span><br><span class="muted">${esc(s.address || '')}</span></td>
+        <td>${s.price.toFixed(1)}</td><td><b>${s.effective_cpl}</b> ${s.discounts.map(d => `<span class="pill">${esc(d)}</span>`).join('')}</td>
+        <td>${r.best && s.station_id === r.best.station_id ? '<span class="pill good">⛽ stop here</span>' : s.reachable ? '' : 'beyond range'} <a class="btn small sec" href="${navUrl(s)}" target="_blank" rel="noopener">Go</a></td></tr>`).join('')}</table>`;
+}
+async function routeCheck() {
+  const pid = $('#rcPair').value, range = $('#rcRange').value; if (!pid || !range) { toast('Pick a pair and enter your range', 1); return; }
+  $('#rcOut').innerHTML = '<p class="muted">Checking…</p>';
+  try { renderRouteCheck(await api(`/route-check?pair_id=${pid}&reverse=${$('#rcRev').value}&range_km=${range}&vehicle_id=${vid}`));
+  } catch (e) { $('#rcOut').innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
+}
+
+// ---------------- towing
+function towState() { const v = vehicles.find(v => v.id === vid); return !!(v && v.settings && v.settings.towing); }
+// Towing dropdown: not towing / one of the trailers / another trailer without a profile
+async function renderTow(reload) {
+  const sel = $('#towSel'), v = vehicles.find(v => v.id === vid); if (!sel) return;
+  if (reload || !trailers.length) { try { trailers = (await api('/trailers?vehicle_id=' + vid)).trailers; } catch {} }
+  const act = trailers.filter(t => t.active || (v && v.settings.trailer_id === t.id));
+  const pct = v && v.settings.towing_factor ? Math.round((v.settings.towing_factor - 1) * 100) : 20;
+  sel.innerHTML = '<option value="">🚛 Not towing</option>' +
+    act.map(t => `<option value="${t.id}">🚛 ${esc(t.name)} (~${t.extra_pct.mixed}% more fuel)</option>`).join('') +
+    `<option value="0">🚛 Other trailer (~${pct}% more)</option>`;
+  const on = towState();
+  sel.value = !on ? '' : (v.settings.trailer_id && act.some(t => t.id === v.settings.trailer_id) ? String(v.settings.trailer_id) : '0');
+  sel.style.background = on ? 'var(--warn)' : ''; sel.style.color = on ? '#fff' : '';
+}
+let trailers = [];
+async function setTowing(val) {
+  const on = val !== '', v = vehicles.find(v => v.id === vid); let factor, trailer_id;
+  if (on) {
+    trailer_id = +val;
+    if (!trailer_id) { const cur = v.settings.towing_factor ? Math.round((v.settings.towing_factor - 1) * 100) : 20;
+      const ans = prompt('Towing a trailer without a profile: roughly how much more fuel (%)? Fill-ups while towing will measure the real figure.', cur);
+      if (ans === null) { renderTow(); return; } factor = 1 + (+ans || 20) / 100; }
+  }
+  try { const s = await api(`/vehicles/${vid}/towing`, {method: 'POST', body: JSON.stringify({on, factor, trailer_id})});
+    v.settings = s; renderTow(); toast(on ? 'Towing on: plans use more fuel' : 'Towing off');
+    show(location.hash.slice(1) || 'plan'); } catch (e) { toast(e.message, 1); renderTow(); } }
+async function delTowPeriod(id) { if (!confirm('Delete this towing period?')) return; await api('/towing-periods/' + id, {method: 'DELETE'}); vehicles = (await api('/vehicles')).filter(v => !v.is_electric); loadSettings(); }
+
+// ---------------- GPS
+function gps() {
+  return new Promise((res, rej) => {
+    if (!window.isSecureContext) return rej(new Error('GPS needs a secure (https) address: open this page over https, e.g. through a reverse proxy'));
+    if (!navigator.geolocation) return rej(new Error('This browser has no GPS access'));
+    navigator.geolocation.getCurrentPosition(p => res(p.coords), e => rej(new Error(
+      e.code === 1 ? 'Location permission denied. Allow it for this site in your browser settings.' : e.code === 3 ? 'GPS timed out. Try again outside or with location on.' : 'Could not get your location')),
+      {enableHighAccuracy: true, timeout: 20000, maximumAge: 60000});
+  });
+}
+let nearMap, nearLayer;
+function loadNear() {
+  if (!nearMap && typeof L !== 'undefined') { nearMap = L.map('nearMap').setView([-27.47, 153.02], 11);
+    baseTiles(nearMap); nearLayer = L.layerGroup().addTo(nearMap); }
+  setTimeout(() => nearMap && nearMap.invalidateSize(), 50);
+}
+const navUrl = s => `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}`;
+async function findNear() {
+  $('#nearMsg').textContent = 'Getting your location…';
+  let c; try { c = await gps(); } catch (e) { $('#nearMsg').innerHTML = `<span class="warn">${esc(e.message)}</span>`; return; }
+  $('#nearMsg').textContent = `Location ±${Math.round(c.accuracy)} m. Checking prices…`;
+  const L_ = $('#nearL').value ? '&litres=' + $('#nearL').value : '';
+  let r; try { r = await api(`/nearby?lat=${c.latitude}&lon=${c.longitude}&radius_km=${$('#nearR').value}&vehicle_id=${vid}${L_}`); }
+  catch (e) { $('#nearMsg').innerHTML = `<span class="warn">${esc(e.message)}</span>`; return; }
+  $('#nearMsg').textContent = `${r.stations.length} stations with ${r.fuels.join('/')} within ${r.radius_km} km. Costs are for ${r.litres} L at ${r.consumption} L/100km${towState() ? ' (towing)' : ''}.`;
+  const b = r.best;
+  $('#nearBest').classList.toggle('hidden', !b);
+  if (b) $('#nearBest').innerHTML = `<div class="headline">${logo(b.brand, b.station)}${esc(b.station)}: ${b.price.toFixed(1)} c/L${b.discounts.length ? `, ${b.effective_cpl} after ${b.discounts.map(esc).join(', ')}` : ''}</div>
+    <div class="muted">${esc(b.address || '')} · ${b.km} km · fill ≈ $${b.fill_cost.toFixed(2)} + $${b.drive_cost.toFixed(2)} driving there = <b>$${b.total_cost.toFixed(2)}</b>
+    ${r.closest && r.closest.station_id !== b.station_id ? `<br>Saves $${b.saving_vs_closest.toFixed(2)} vs the closest (${esc(r.closest.station)}, ${r.closest.km} km, ${r.closest.price.toFixed(1)} c/L)` : ''}</div>
+    <p><a class="btn" href="${navUrl(b)}" target="_blank" rel="noopener">Navigate</a></p>`;
+  $('#nearListCard').classList.toggle('hidden', !r.stations.length);
+  $('#nearList').innerHTML = r.stations.map((s, i) => `<div class="tile${i ? '' : ' best'}">
+    <div class="top"><span class="name">${logo(s.brand, s.station)}${esc(s.station)}</span><span class="cost">$${s.total_cost.toFixed(2)}</span></div>
+    <div class="sub">${esc(s.brand)} · ${s.km} km · ${esc(s.address || '')}</div>
+    <div class="nums"><span><b>${s.price.toFixed(1)}</b> pump</span>${s.effective_cpl !== s.price ? `<span><b>${s.effective_cpl}</b> you pay</span>` : ''}
+      ${s.discounts.map(d => `<span class="pill">${esc(d)}</span>`).join('')}</div>
+    <div class="foot"><span class="sub">${i ? `+$${(s.total_cost - b.total_cost).toFixed(2)} vs best` : '✓ cheapest overall'} · ${ago(s.updated)}</span>
+      <a class="btn small${i ? ' sec' : ''}" href="${navUrl(s)}" target="_blank" rel="noopener">Go</a></div></div>`).join('');
+  if (nearLayer) { nearLayer.clearLayers(); const me = [c.latitude, c.longitude];
+    L.circleMarker(me, {radius: 8, color: '#1d6fd8', fillOpacity: .9}).bindTooltip('You').addTo(nearLayer);
+    r.stations.forEach((s, i) => L.circleMarker([s.lat, s.lon], {radius: i ? 6 : 10, color: i ? '#667085' : '#127a43', fillOpacity: .8})
+      .bindPopup(`${logo(s.brand, s.station)}<b>${esc(s.station)}</b><br>${s.price.toFixed(1)} c/L · $${s.total_cost.toFixed(2)}<br><a href="${navUrl(s)}" target="_blank">Navigate</a>`).addTo(nearLayer));
+    nearMap.fitBounds([me, ...r.stations.slice(0, 10).map(s => [s.lat, s.lon])], {padding: [30, 30], maxZoom: 14}); }
+}
+async function routeCheckFromHere() {
+  const to = $('#rcDest').value, range = $('#rcRange2').value; if (!to || !range) { toast('Pick a destination and enter your range', 1); return; }
+  $('#rcOut').innerHTML = '<p class="muted">Getting your location…</p>';
+  let c; try { c = await gps(); } catch (e) { $('#rcOut').innerHTML = `<p class="warn">${esc(e.message)}</p>`; return; }
+  $('#rcOut').innerHTML = '<p class="muted">Routing and checking stations…</p>';
+  try { renderRouteCheck(await api(`/route-check-from?lat=${c.latitude}&lon=${c.longitude}&to_id=${to}&range_km=${range}&vehicle_id=${vid}`)); }
+  catch (e) { $('#rcOut').innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
+}
+
+// ---------------- settings
+async function loadSettings() {
+  await loadLocPairs(); ensureSetMap(); setTimeout(() => setMap && setMap.invalidateSize(), 50); renderLocPairs();
+  loadObd();
+  settings = await api('/settings'); status = await api('/status');
+  const f = $('#sForm'); for (const [k, v] of Object.entries(settings)) if (f[k]) f[k].value = v;
+  const v = vehicles.find(v => v.id === vid);
+  if (v) { const vf = $('#vForm'), s = v.settings || {};
+    for (const k of ['tank_litres','reserve_litres','consumption_override','consumption_guess','km_per_day_override','mass_kg','drag_area_m2']) vf[k].value = s[k] ?? '';
+    initFuelPrefs(v);
+    loadTrailers();
+    vf.towing_pct.value = s.towing_factor ? Math.round((s.towing_factor - 1) * 100) : '';
+    $('#towInfo').innerHTML = `<p>${v.towing_consumption ? `Measured while towing: <b>${v.towing_consumption} L/100km</b> over ${v.towing_km} km (${v.towing_fills} fill-ups) vs ${v.consumption} normally: <b>${Math.round((v.towing_consumption / v.consumption - 1) * 100)}% more</b>.` : 'No towing fill-ups measured yet.'}</p>` +
+      (v.towing_periods.length ? '<table><tr><th>Towing from</th><th>until</th><th></th></tr>' + v.towing_periods.map(p => `<tr><td>${new Date(p.start_at).toLocaleString()}</td><td>${p.end_at ? new Date(p.end_at).toLocaleString() : '<b>now</b>'}</td><td><button class="btn small sec" onclick="delTowPeriod(${p.id})">✕</button></td></tr>`).join('') + '</table>' : '');
+    $('#vInfo').textContent = `From LubeLogger: ${v.consumption ?? '?'} L/100km (${v.consumption_samples} samples), ${v.km_per_day ?? '?'} km/day, odometer ${v.odometer}. Brands you use: ${Object.keys(v.brands_used).join(', ')}`; }
+  $('#status').innerHTML = `<table><tr><th>Source</th><th>Status</th><th>Last OK</th><th>Last error</th><th></th></tr>` + Object.entries(status.providers).map(([n, p]) => `<tr>
+    <td><b>${n.toUpperCase()}</b></td><td>${p.running ? '<span class="good">polling</span>' : p.enabled ? '<span class="warn">enabled, not running</span>' : '<span class="muted">disabled</span>'}</td>
+    <td>${p.last_ok ? ago(p.last_ok) + ` (${p.prices ?? 0} prices)` : '–'}</td><td class="warn">${esc(p.last_error || '')}</td>
+    <td>${p.running ? `<button class="btn small sec" onclick="pollNow('${n}')">Poll now</button>` : ''}</td></tr>`).join('') +
+    `</table><p class="muted">${status.stations} stations · ${status.prices} current prices · ${status.history} history rows since ${status.history_since || '–'}. API keys go in /etc/fuelwise/config.toml.</p>`;
+}
+// ---------------- OBD2
+let obd = null;
+async function loadObd() {
+  if (!vid) return;
+  try { obd = await api(`/vehicles/${vid}/telemetry`); } catch (e) { $('#obdInfo').innerHTML = `<p class="warn">${esc(e.message)}</p>`; return; }
+  const f = $('#obdForm'), c = obd.config || {mode: 'ha', enabled: 1, auto_level: 1, publish_to_ha: 1};
+  const keys = obd.torque_keys || [];
+  const opts = sel => '<option value="">' + (sel === 'fuel' ? 'standard: Fuel Level 2F (%)' : 'none') + '</option>' +
+    keys.map(k => `<option value="${esc(k.key)}">${esc(k.name || k.short || k.key)} [${esc(k.key)}]${k.value != null ? ' = ' + k.value + ' ' + esc(k.unit || '') : ''}</option>`).join('');
+  f.torque_fuel_key.innerHTML = opts('fuel'); f.torque_odometer_key.innerHTML = opts('odo');
+  for (const k of ['mode', 'fuel_entity', 'fuel_unit', 'odometer_entity', 'location_entity', 'torque_fuel_key', 'torque_odometer_key', 'sensor_capacity_litres'])
+    f[k].value = c[k] ?? '';
+  for (const k of ['enabled', 'auto_level', 'publish_to_ha']) f[k].value = c[k] === 0 || c[k] === false ? 'false' : 'true';
+  obdMode();
+  const url = location.origin + location.pathname.replace(/\/[^/]*$/, '') + obd.upload_path;
+  const live = obd.live || obd.last, cons = obd.consumption || {};
+  const fmtC = m => m ? `<b>${m.l_100km} L/100km</b> over ${m.km} km` : '–';
+  $('#obdInfo').innerHTML = `
+    ${!obd.ha_configured ? '<p class="warn">Home Assistant isn\'t configured: add <code>[homeassistant] url</code> and <code>token</code> to /etc/fuelwise/config.toml (needed to read WiCAN sensors and to publish Torque data).</p>' : ''}
+    ${obd.error ? `<p class="warn">${esc(obd.error)}</p>` : ''}
+    <p class="o-tq">Torque Pro → Settings → Data Logging &amp; Upload → <b>Upload to web-server</b> on, URL:<br><code>${esc(url)}</code>
+      ${obd.torque_key_required ? '<br><span class="muted">Replace YOUR_KEY with the [torque] key from the config.</span>' : ''}</p>
+    <table><tr><th>Latest reading</th><td>${live ? `${live.fuel_litres != null ? Math.round(live.fuel_litres) + ' L' : '–'}${live.fuel_pct != null ? ' (' + Math.round(live.fuel_pct) + '%)' : ''}${live.odometer ? ' · ' + Math.round(live.odometer) + ' km' : ''} · ${esc(live.source || '')} · ${ago(live.ts)}` : 'none yet'}</td></tr>
+      <tr><th>Settled level (30 min)</th><td>${obd.settled_litres != null ? Math.round(obd.settled_litres) + ' L of ' + obd.capacity_litres + ' L' : '–'}</td></tr>
+      <tr><th>Measured consumption (30 d)</th><td>${fmtC(cons.all)} · not towing ${fmtC(cons.normal)} · towing ${fmtC(cons.towing)}</td></tr>
+      <tr><th>Samples (24 h)</th><td>${obd.samples.length}</td></tr></table>
+    ${obd.fills.length ? '<h4>Detected fill-ups</h4><table><tr><th>When</th><th>Where</th><th>Litres</th><th>Cost</th><th>Status</th></tr>' + obd.fills.map(x => `<tr><td>${new Date(x.ts).toLocaleString()}</td><td>${esc(x.station || '?')}</td><td>${x.litres}</td><td>${x.cost != null ? '$' + x.cost.toFixed(2) : '–'}</td><td>${esc(x.status)}</td></tr>`).join('') + '</table>' : ''}`;
+  obdMode();
+}
+function obdMode() { const t = $('#obdForm').mode.value === 'torque';
+  document.querySelectorAll('.o-tq').forEach(e => e.classList.toggle('hidden', !t));
+  document.querySelectorAll('.o-ha').forEach(e => e.classList.toggle('hidden', t)); }
+async function loadHaEntities() {
+  try { const ents = await api('/ha/entities');
+    $('#haEnt').innerHTML = ents.map(e => `<option value="${esc(e.entity_id)}">${esc(e.name || '')} = ${esc(e.state)} ${esc(e.unit || '')}</option>`).join('');
+    toast(`${ents.length} Home Assistant entities loaded; start typing in an entity box`);
+  } catch (e) { toast(e.message, 1); } }
+async function saveObd(e) { e.preventDefault(); const o = formData(e.target);
+  const body = {...o, enabled: o.enabled === 'true', auto_level: o.auto_level === 'true', publish_to_ha: o.publish_to_ha === 'true',
+    sensor_capacity_litres: numOrNull(o.sensor_capacity_litres)};
+  try { await api(`/vehicles/${vid}/telemetry-config`, {method: 'PUT', body: JSON.stringify(body)}); toast('Saved'); loadObd(); }
+  catch (err) { toast(err.message, 1); } }
+async function loadFills() {
+  let fills = []; try { fills = (await api('/fills')).filter(f => f.vehicle_id === vid); } catch {}
+  const c = $('#fillsCard'); c.classList.toggle('hidden', !fills.length);
+  c.innerHTML = '<h3 style="margin-top:0">⛽ Fill-ups detected from OBD2</h3>' + fills.map(f => `<form class="form" onsubmit="logFill(event, ${f.id})">
+      <div style="grid-column:1/-1"><b>${new Date(f.ts).toLocaleString()}</b> at ${esc(f.station || 'an unknown station')}${f.price ? ` (${f.price} c/L ${esc(f.fuel || '')})` : ''}: about ${f.litres} L, ${Math.round(f.litres_before)} → ${Math.round(f.litres_after)} L${f.full ? ', full' : ''}</div>
+      <label>Litres <input name="litres" type="number" step="0.01" value="${f.litres}"></label>
+      <label>Cost $ <input name="cost" type="number" step="0.01" value="${f.cost ?? ''}" required></label>
+      <label>Odometer <input name="odometer" type="number" step="1" value="${f.odometer != null ? Math.round(f.odometer) : ''}" required></label>
+      <label>Filled to full <select name="full"><option value="true" ${f.full ? 'selected' : ''}>Yes</option><option value="false" ${f.full ? '' : 'selected'}>No</option></select></label>
+      <div class="row" style="grid-column:1/-1"><button class="btn">Log to LubeLogger</button><button type="button" class="btn sec" onclick="dismissFill(${f.id})">Not a fill-up</button>
+        <span class="muted">Litres are measured by the tank sensor; check against the receipt (a sub tank isn't seen by the sensor).</span></div></form>`).join('');
+}
+async function logFill(e, id) { e.preventDefault(); const o = formData(e.target);
+  try { await api(`/fills/${id}/log`, {method: 'POST', body: JSON.stringify({litres: numOrNull(o.litres), cost: numOrNull(o.cost), odometer: numOrNull(o.odometer), full: o.full === 'true'})});
+    toast('Logged to LubeLogger'); loadPlan(); } catch (err) { toast(err.message, 1); } }
+async function dismissFill(id) { await api(`/fills/${id}/dismiss`, {method: 'POST'}); loadFills(); }
+
+async function saveSettings(e) { e.preventDefault(); settings = await api('/settings', {method: 'PUT', body: JSON.stringify(formData(e.target))}); toast('Saved'); }
+async function saveVehicle(e) { e.preventDefault(); const o = formData(e.target);
+  const on = fuelState.filter(x => x.on);
+  if (!on.length) { toast('Tick at least one fuel', 1); return; }
+  const body = {tank_litres: numOrNull(o.tank_litres), reserve_litres: numOrNull(o.reserve_litres), fuels: on.map(x => x.f).join(','),
+    fuel_extra: Object.fromEntries(on.slice(0, -1).map(x => [x.f, +x.extra || 0])),
+    consumption_override: numOrNull(o.consumption_override), km_per_day_override: numOrNull(o.km_per_day_override),
+    towing_factor: o.towing_pct === '' ? null : 1 + (+o.towing_pct) / 100,
+    mass_kg: numOrNull(o.mass_kg), consumption_guess: numOrNull(o.consumption_guess),
+    drag_area_m2: numOrNull(o.drag_area_m2), enabled: true};
+  const s = await api(`/vehicles/${vid}/settings`, {method: 'PUT', body: JSON.stringify(body)});
+  vehicles.find(v => v.id === vid).settings = s; toast('Saved'); }
+// ---------------- fuel preferences: ticked fuels in order, each with "c/L more over the next one down"
+const DIESEL_F = ['PDL', 'DL', 'B20'], PETROL_F = ['P98', 'P95', 'U91', 'E10', 'E85', 'LPG'];
+let fuelState = [];
+function initFuelPrefs(v) {
+  const s = v.settings || {}, all = v.is_diesel ? DIESEL_F : PETROL_F;
+  const chosen = (s.fuels || (v.is_diesel ? 'DL' : 'U91,E10')).split(',').map(x => x.trim()).filter(x => all.includes(x));
+  let extra = {}; try { extra = JSON.parse(s.fuel_extra || '{}'); } catch {}
+  if (!s.fuel_extra && s.fuel_tolerance_pct && chosen.length > 1) extra[chosen[0]] = Math.round(s.fuel_tolerance_pct * 2.2 * 10) / 10;
+  fuelState = [...chosen.map(f => ({f, on: true, extra: extra[f] ?? 0})),
+               ...all.filter(f => !chosen.includes(f)).map(f => ({f, on: false, extra: 0}))];
+  renderFuelPrefs();
+}
+function renderFuelPrefs() {
+  const names = (status && status.fuels) || {}, on = fuelState.filter(x => x.on);
+  $('#fuelPrefs').innerHTML = fuelState.map((x, i) => {
+    const k = on.indexOf(x), next = on[k + 1];
+    return `<div class="row" style="gap:6px;align-items:center;padding:3px 0;${x.on ? '' : 'opacity:.55'}">
+      <label style="margin:0;min-width:150px"><input type="checkbox" style="width:auto" ${x.on ? 'checked' : ''} onchange="fuelToggle(${i}, this.checked)"> ${esc(names[x.f] || x.f)}</label>
+      <button type="button" class="btn small sec" onclick="fuelMove(${i}, -1)" ${i ? '' : 'disabled'} aria-label="Move up">↑</button>
+      <button type="button" class="btn small sec" onclick="fuelMove(${i}, 1)" ${i < fuelState.length - 1 ? '' : 'disabled'} aria-label="Move down">↓</button>
+      ${x.on && next ? `<span class="muted">pay up to +<input type="number" min="0" max="50" step="0.5" value="${x.extra}" style="width:64px"
+        oninput="fuelState[${i}].extra = +this.value; fuelSummary()"> c/L over ${esc(names[next.f] || next.f)}</span>`
+        : x.on ? '<span class="muted">baseline</span>' : ''}</div>`; }).join('');
+  fuelSummary();
+}
+function fuelToggle(i, on) { fuelState[i].on = on; renderFuelPrefs(); }
+function fuelMove(i, d) { const j = i + d; if (j < 0 || j >= fuelState.length) return;
+  [fuelState[i], fuelState[j]] = [fuelState[j], fuelState[i]]; renderFuelPrefs(); }
+function fuelSummary() {
+  const names = (status && status.fuels) || {}, on = fuelState.filter(x => x.on);
+  if (!on.length) { $('#fuelSummary').textContent = 'Tick at least one fuel.'; return; }
+  let acc = 0; const worth = {};
+  for (let k = on.length - 1; k >= 0; k--) { if (k < on.length - 1) acc += +on[k].extra || 0; worth[on[k].f] = acc; }
+  $('#fuelSummary').textContent = on.length === 1 ? `Only ${names[on[0].f] || on[0].f}.` :
+    'At each station it buys the fuel that is cheapest after these allowances: ' +
+    on.map(x => `${names[x.f] || x.f}${worth[x.f] ? ` (worth +${worth[x.f]} c/L)` : ''}`).join(' › ') +
+    '. The plan and navigator also compare stations this way; costs shown are what you actually pay.';
+}
+async function addVehicle(e) { e.preventDefault(); const o = formData(e.target);
+  const body = {year: +o.year, make: o.make, model: o.model, plate: o.plate || null, fuel: o.fuel, tank_litres: +o.tank_litres,
+    consumption_guess: numOrNull(o.consumption_guess), mass_kg: numOrNull(o.mass_kg)};
+  try { const v = await api('/vehicles', {method: 'POST', body: JSON.stringify(body)});
+    e.target.reset(); vehicles = (await api('/vehicles')).filter(v => !v.is_electric);
+    $('#vehicle').innerHTML = vehicles.map(v => `<option value="${v.id}">${esc(v.name)} ${esc(v.plate || '')}</option>`).join('');
+    vid = v.id; $('#vehicle').value = vid; sessionStorage.fuelwise_vehicle = vid; renderTow(true); renderDefault();
+    toast(`Added ${v.name}. Tap ☆ at the top on the phone that drives it.`); loadSettings();
+  } catch (err) { toast(err.message, 1); } }
+async function loadTrailers() {
+  const r = await api('/trailers?vehicle_id=' + vid); trailers = r.trailers;
+  renderTow();
+  const k = $('#trKind'); if (!k.options.length) k.innerHTML = Object.entries(r.kinds).map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('');
+  $('#trailerList').innerHTML = trailers.length ? trailers.map(t => `<div style="border-top:1px solid var(--line);padding:8px 0">
+      <b>${esc(t.name)}</b>${t.id === r.current ? ' <span class="pill">current</span>' : ''}
+      <span style="float:right;white-space:nowrap"><button class="btn small sec" onclick="trailerForm(${t.id})">Edit</button>
+        <button class="btn small sec" onclick="delTrailer(${t.id})">✕</button></span><br>
+      <span class="muted">${esc(t.kind_label || t.kind)} · ${t.mass_kg} kg · ${t.width_m ?? '?'} × ${t.height_m ?? '?'} m ·
+        Cd×A ${t.drag_area_m2 ?? t.drag_area_auto}${t.drag_area_m2 == null ? ' (est.)' : ''}</span><br>
+      Extra fuel: <b>+${t.extra_pct.highway_100}%</b> highway · <b>+${t.extra_pct.town_50}%</b> town · <b>+${t.extra_pct.climb_5pct}%</b> on a 5% climb<br>
+      <span class="muted">Hills: ${t.hill_drop_auto} km/h under the limit, up to ${t.steep_drop_auto} under on steep climbs${t.hill_drop_kmh == null ? ' (est.)' : ''}</span>
+      ${learnedLine(t)}</div>`).join('')
+    : '<p class="muted">No trailers yet.</p>';
+}
+function trailerForm(id) { const f = $('#trForm'); f.reset(); f.id.value = '';
+  const t = trailers.find(t => t.id === id); if (!t) return;
+  for (const k of ['id','name','kind','mass_kg','width_m','height_m','length_m','drag_area_m2','hill_drop_kmh','steep_drop_kmh','notes']) f[k].value = t[k] ?? '';
+  f.scrollIntoView({behavior: 'smooth', block: 'center'}); }
+function learnedLine(t) {
+  const L = t.learned_speeds; if (!L || !L.points) return '<br><span class="muted">Measured: no towing drives logged yet (the navigator logs them).</span>';
+  const m = c => L[c].deficit_kmh == null ? `${c} ${L[c].minutes}/${Math.ceil({flat: 300, hilly: 120, steep: 60}[c] / 60)} min` : `${c} ${L[c].deficit_kmh} under (${L[c].minutes} min)`;
+  const ready = L.hill_drop_kmh != null;
+  return `<br><span class="muted">Measured from your drives: ${m('flat')} · ${m('hilly')} · ${m('steep')}</span>` +
+    (ready ? `<br>→ <b>${L.hill_drop_kmh}</b> on hills${L.steep_drop_kmh != null ? `, <b>${L.steep_drop_kmh}</b> on steep climbs` : ''}
+      <button class="btn small" onclick="useLearned(${t.id})">Use these</button>` : '');
+}
+async function useLearned(id) {
+  const t = trailers.find(t => t.id === id), L = t.learned_speeds;
+  const body = {name: t.name, kind: t.kind, mass_kg: t.mass_kg, width_m: t.width_m, height_m: t.height_m, length_m: t.length_m,
+    drag_area_m2: t.drag_area_m2, notes: t.notes, active: !!t.active, hill_drop_kmh: L.hill_drop_kmh,
+    steep_drop_kmh: L.steep_drop_kmh ?? t.steep_drop_auto};
+  try { await api('/trailers/' + id, {method: 'PUT', body: JSON.stringify(body)}); toast('Trailer updated from your drives'); loadTrailers(); }
+  catch (e) { toast(e.message, 1); }
+}
+async function saveTrailer(e) { e.preventDefault(); const o = formData(e.target);
+  const body = {name: o.name, kind: o.kind, mass_kg: +o.mass_kg, width_m: numOrNull(o.width_m), height_m: numOrNull(o.height_m),
+    length_m: numOrNull(o.length_m), drag_area_m2: numOrNull(o.drag_area_m2), hill_drop_kmh: numOrNull(o.hill_drop_kmh),
+    steep_drop_kmh: numOrNull(o.steep_drop_kmh), notes: o.notes || null};
+  try { await api(o.id ? '/trailers/' + o.id : '/trailers', {method: o.id ? 'PUT' : 'POST', body: JSON.stringify(body)});
+    toast('Trailer saved'); trailerForm(); loadTrailers(); } catch (err) { toast(err.message, 1); } }
+async function delTrailer(id) { if (!confirm('Delete this trailer?')) return; await api('/trailers/' + id, {method: 'DELETE'}); loadTrailers(); }
+async function pollNow(n) { try { const r = await api('/poll/' + n, {method: 'POST'}); toast(`${n}: ${r.prices} prices, ${r.changed} changed`); loadSettings(); } catch (e) { toast(e.message, 1); } }
+
+// ---------------- running costs
+let costMeta = null, editAttach = [];
+const money = v => v == null ? '–' : '$' + (+v).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const money0 = v => '$' + Math.round(+v || 0).toLocaleString();
+// five report groups so the stacked chart stays readable; fixed order = fixed colour
+const COST_GROUPS = [['fuel', 'Fuel', ['fuel']], ['svc', 'Servicing, repairs & tyres', ['service', 'repair', 'tyres', 'parts', 'cleaning']],
+  ['rego', 'Registration & CTP', ['registration', 'ctp', 'inspection']], ['ins', 'Insurance & roadside', ['insurance', 'roadside']],
+  ['oth', 'Other', ['upgrade', 'tolls', 'parking', 'finance', 'fines', 'other']]];
+const groupOf = cat => COST_GROUPS.findIndex(g => g[2].includes(cat));
+async function loadCosts() {
+  if (!costMeta) {
+    costMeta = await api('/costs/categories');
+    $('#costCat').innerHTML = costMeta.categories.map(c => `<option value="${c.id}">${esc(c.label)}</option>`).join('');
+    buildCatsPanel();
+    if (!costMeta.scan) { $('#scanBtn').title = 'Scanning is off: set [ai] url in the server config'; $('#scanBtn').style.opacity = .5; }
+  }
+  $('#costVeh').innerHTML = vehicles.map(v => `<option value="${v.id}">${esc(v.name)}</option>`).join('');
+  api('/notify/settings').then(n => $('#costRemind').placeholder = 'default ' + n.settings.remind_days).catch(() => {});
+  repRestore(); loadRenewals(); loadReport();
+}
+async function loadRenewals() {
+  const r = await api('/renewals' + (vid ? '?vehicle_id=' + vid : ''));
+  const icon = s => s === 'expired' ? '⛔' : s === 'due' ? '⚠' : '✓';
+  $('#renewals').innerHTML = r.length ? r.map(x => `<span class="renew"><b>${icon(x.status)} ${esc(x.label)}</b>
+    <span class="${x.status === 'ok' ? 'muted' : 'warn'}">${x.days_left < 0 ? 'expired' : 'until'} ${esc(x.period_end)}
+    (${x.days_left < 0 ? -x.days_left + ' days ago' : x.days_left + ' days'})</span>${x.vendor ? ' · ' + esc(x.vendor) : ''}</span>`).join('')
+    : '<p class="muted" style="margin:0">Add registration, CTP and insurance with their cover dates to get renewal reminders here and on the Plan tab.</p>';
+}
+// --- report filters: period presets, categories (multi-select), vehicle scope; remembered on this device
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function periodRange(p) {
+  const n = new Date(), y = n.getFullYear(), m = n.getMonth(), q = Math.floor(m / 3) * 3;
+  const r = {ty: [new Date(y, 0, 1), n], ly: [new Date(y - 1, 0, 1), new Date(y - 1, 11, 31)],
+    tq: [new Date(y, q, 1), n], lq: [new Date(y, q - 3, 1), new Date(y, q, 0)],
+    tm: [new Date(y, m, 1), n], lm: [new Date(y, m - 1, 1), new Date(y, m, 0)],
+    '12m': [new Date(y, m - 11, 1), n]}[p];
+  if (p === 'custom') return [$('#repFrom').value, $('#repTo').value];
+  return r ? r.map(ymd) : null;      // null = all time
+}
+function repPeriodChanged() {
+  const p = $('#repPeriod').value, custom = p === 'custom';
+  if (custom && !$('#repFrom').value) { const r = periodRange('ty'); $('#repFrom').value = r[0]; $('#repTo').value = r[1]; }
+  $('#repCustom').classList.toggle('hidden', !custom); loadReport();
+}
+let repCats = new Set();      // empty = everything
+function buildCatsPanel() {
+  const groups = COST_GROUPS.map(g => [g[1], g[2].filter(c => c === 'fuel' || costMeta.categories.some(x => x.id === c))]);
+  const lab = c => c === 'fuel' ? 'Fuel' : (costMeta.categories.find(x => x.id === c) || {}).label || c;
+  $('#repCatsPanel').innerHTML = `<label><input type="checkbox" data-all="1"> <b>Everything</b></label>` +
+    groups.map(([g, cs]) => `<div class="grp"><label style="padding:2px 0"><input type="checkbox" data-grp="${esc(g)}"> ${esc(g)}</label></div>` +
+      (cs.length > 1 ? cs.map(c => `<label style="padding-left:22px"><input type="checkbox" data-cat="${c}"> ${esc(lab(c))}</label>`).join('') : '')).join('') +
+    `<div class="row" style="margin-top:8px"><button type="button" class="btn small" onclick="toggleCats()">Done</button></div>`;
+  const P = $('#repCatsPanel');
+  P.addEventListener('change', e => { const t = e.target;
+    if (t.dataset.all) repCats = new Set();
+    else if (!repCats.size) repCats = new Set(t.dataset.grp ? groups.find(g => g[0] === t.dataset.grp)[1] : [t.dataset.cat]);  // from "everything": pick just this
+    else if (t.dataset.grp) { const cs = groups.find(g => g[0] === t.dataset.grp)[1]; cs.forEach(c => t.checked ? repCats.add(c) : repCats.delete(c)); }
+    else if (t.dataset.cat) { t.checked ? repCats.add(t.dataset.cat) : repCats.delete(t.dataset.cat); }
+    const allCats = groups.flatMap(g => g[1]); if (allCats.every(c => repCats.has(c))) repCats = new Set();
+    syncCats(groups); loadReport(); });
+  syncCats(groups);
+}
+function syncCats(groups) {
+  groups = groups || COST_GROUPS.map(g => [g[1], g[2]]);
+  const P = $('#repCatsPanel'), all = !repCats.size;
+  P.querySelector('[data-all]').checked = all;
+  P.querySelectorAll('[data-cat]').forEach(x => x.checked = all || repCats.has(x.dataset.cat));
+  P.querySelectorAll('[data-grp]').forEach(x => { const cs = groups.find(g => g[0] === x.dataset.grp)[1];
+    const n = cs.filter(c => all || repCats.has(c)).length; x.checked = n === cs.length; x.indeterminate = n > 0 && n < cs.length; });
+  const labs = [...repCats].map(c => c === 'fuel' ? 'Fuel' : ((costMeta.categories.find(x => x.id === c) || {}).label || c));
+  $('#repCatsTxt').textContent = all ? 'All categories' : labs.length <= 2 ? labs.join(', ') : `${labs.length} categories`;
+}
+function toggleCats(e) { if (e) e.stopPropagation(); $('#repCatsPanel').classList.toggle('hidden'); }
+document.addEventListener('click', e => { const p = $('#repCatsPanel'); if (p && !p.classList.contains('hidden') && !e.target.closest('#repCats')) p.classList.add('hidden'); });
+function repSave() { localStorage.fuelwise_report = JSON.stringify({p: $('#repPeriod').value, f: $('#repFrom').value, t: $('#repTo').value,
+  c: [...repCats], s: $('#repScope').value, sp: $('#repSpread').checked}); }
+function repRestore() { if (repRestore.done) return; repRestore.done = true;
+  let o = {}; try { o = JSON.parse(localStorage.fuelwise_report || '{}'); } catch {}
+  $('#repPeriod').value = o.p || '12m'; $('#repFrom').value = o.f || ''; $('#repTo').value = o.t || '';
+  repCats = new Set(o.c || []); if (o.s) $('#repScope').value = o.s; if (o.sp === false) $('#repSpread').checked = false;
+  $('#repCustom').classList.toggle('hidden', $('#repPeriod').value !== 'custom'); syncCats(); }
+let repEntries = [], repShown = 60;
+function renderEntries(more) {
+  if (more) repShown += 100;
+  const vn = id => (vehicles.find(v => v.id === id) || {}).name || '';
+  const multi = $('#repScope').value === 'all';
+  const fmtD = d => new Date(d + 'T00:00').toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: '2-digit'});
+  $('#repEntriesTitle').textContent = `Entries (${repEntries.length})`;
+  $('#repEntries').innerHTML = repEntries.length ? repEntries.slice(0, repShown).map(e => e.type === 'fuel'
+    ? `<div class="entry"><div class="when">${fmtD(e.date)}</div><div class="what">⛽ <b>Fuel</b> ${e.litres.toFixed(1)} L${e.price_cpl ? ' @ ' + e.price_cpl + ' c/L' : ''}
+        <div class="sub">${[e.odometer ? Math.round(e.odometer).toLocaleString() + ' km' : '', e.full ? 'full' : 'partial', e.missed ? 'missed before' : '', e.tags, multi ? vn(e.vehicle_id) : ''].filter(Boolean).map(esc).join(' · ')}</div></div>
+        <div class="amt">${money(e.total)}</div></div>`
+    : `<div class="entry click" onclick="costForm(${e.id})"><div class="when">${fmtD(e.date)}</div><div class="what">🧾 <b>${esc(e.label)}</b>${e.title ? ' ' + esc(e.title) : ''}
+        <div class="sub">${[e.vendor, e.odometer ? Math.round(e.odometer).toLocaleString() + ' km' : '', e.period_end ? 'cover to ' + e.period_end : '', e.files ? '📎' : '', multi ? vn(e.vehicle_id) : ''].filter(Boolean).map(esc).join(' · ')}
+        ${e.ll_error ? ' <span class="warn">LubeLogger sync failed</span>' : ''}</div></div><div class="amt">${money(e.total)}</div></div>`).join('') +
+      (repEntries.length > repShown ? `<div class="row" style="margin-top:8px"><button class="btn sec small" onclick="renderEntries(true)">Show more</button></div>` : '')
+    : '<p class="muted">Nothing in this period. Add a cost or scan an invoice; fill-ups come from LubeLogger.</p>';
+}
+async function loadReport() {
+  if (!costMeta) return;
+  repSave();
+  const all = $('#repScope').value === 'all', pr = periodRange($('#repPeriod').value);
+  if ($('#repPeriod').value === 'custom' && (!pr[0] || !pr[1])) return;
+  const qs = new URLSearchParams({spread: $('#repSpread').checked});
+  if (pr) { qs.set('since', pr[0]); qs.set('until', pr[1]); } else qs.set('all_time', 'true');
+  if (repCats.size) qs.set('categories', [...repCats].join(','));
+  if (!all) qs.set('vehicle_id', vid);
+  let r; try { r = await api('/report?' + qs); } catch (e) { $('#repStats').innerHTML = `<p class="warn">${esc(e.message)}</p>`; return; }
+  const fmtL = d => new Date(d + 'T00:00').toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'});
+  $('#repRange').textContent = `${fmtL(r.since)} – ${fmtL(r.until)} (${r.days} days)`;
+  const fuelOn = !repCats.size || repCats.has('fuel'), onlyFuel = repCats.size === 1 && repCats.has('fuel');
+  $('#repStats').innerHTML = [['Total', money0(r.total)], ['Per month', money0(r.per_month)], ['Per km', r.per_km != null ? '$' + r.per_km.toFixed(2) : '–'],
+    ...(fuelOn && !onlyFuel ? [['Fuel', money0(r.fuel) + (r.total ? ` (${Math.round(100 * r.fuel / r.total)}%)` : '')]] : []),
+    ...(fuelOn && r.fuel_litres ? [['Litres', Math.round(r.fuel_litres).toLocaleString()], ['Avg c/L', (100 * r.fuel / r.fuel_litres).toFixed(1)]] : []),
+    ['Km driven', r.km ? r.km.toLocaleString() : '–']]
+    .map(([k, v]) => `<span class="stat"><b>${v}</b><span>${k}</span></span>`).join('');
+  repEntries = r.entries; repShown = 60; renderEntries();
+  // monthly stacked bars by group
+  const months = r.months.map(m => { const g = COST_GROUPS.map(() => 0);
+    for (const [cat, v] of Object.entries(m.by_category)) { const i = groupOf(cat); g[i < 0 ? 4 : i] += v; }
+    return {month: m.month, groups: g, total: m.total}; });
+  const used = COST_GROUPS.map((_, i) => months.some(m => m.groups[i] > 0));
+  if (months.length < 3) {      // a month or two: one bar per group reads better than 1-2 stacked columns
+    const tot = COST_GROUPS.map((_, i) => months.reduce((t, m) => t + m.groups[i], 0)), mx = Math.max(1, ...tot);
+    $('#repViz').innerHTML = tot.map((v, i) => v > 0 ? `<div class="hbar"><span><span class="sw" style="background:var(--s${i + 1})"></span>${COST_GROUPS[i][1]}</span>
+      <span><i style="width:${Math.max(1, 100 * v / mx)}%;background:var(--s${i + 1})"></i></span><b>${money0(v)}</b></div>` : '').join('')
+      || '<p class="muted">No costs in this period.</p>';
+  } else {
+    const W = Math.max(320, Math.min(900, $('#repViz').clientWidth || 720)), H = 220, L = 48, B = 22, T = 8, max = Math.max(1, ...months.map(m => m.total));
+    const step = (W - L - 4) / months.length, bw = Math.max(4, Math.min(36, step * .62));
+    const nice = (() => { const raw = max / 4, p = 10 ** Math.floor(Math.log10(raw)); return [1, 2, 2.5, 5, 10].map(x => x * p).find(x => x >= raw); })();
+    const y = v => H - B - (v / (nice * Math.ceil(max / nice))) * (H - B - T);
+    let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto" role="img" aria-label="Monthly running costs by group">`;
+    for (let v = 0; v <= nice * Math.ceil(max / nice) + 1e-6; v += nice)
+      svg += `<line x1="${L}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)" stroke-width="1"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${money0(v)}</text>`;
+    months.forEach((m, i) => {
+      const x = L + i * step + (step - bw) / 2; let acc = 0; const segs = [];
+      m.groups.forEach((v, g) => { if (v <= 0) return; segs.push([g, acc, v]); acc += v; });
+      segs.forEach(([g, a, v], k) => { const y0 = y(a), y1 = y(a + v), top = k === segs.length - 1;
+        const h = Math.max(1, y0 - y1 - (k ? 2 : 0));   // 2px surface gap between stacked segments
+        const yy = y1;
+        svg += top ? `<path d="M${x},${yy + h} V${yy + 4} Q${x},${yy} ${x + 4},${yy} H${x + bw - 4} Q${x + bw},${yy} ${x + bw},${yy + 4} V${yy + h} Z" fill="var(--s${g + 1})"/>`
+                   : `<rect x="${x}" y="${yy}" width="${bw}" height="${h}" fill="var(--s${g + 1})"/>`; });
+      svg += `<rect class="hit" data-i="${i}" x="${L + i * step}" y="${T}" width="${step}" height="${H - B - T}" fill="transparent"/>`;
+      if (i % Math.max(1, Math.ceil(40 / step), Math.ceil(months.length / 12)) === 0)
+        svg += `<text x="${L + i * step + step / 2}" y="${H - 6}" text-anchor="middle">${new Date(m.month + '-01').toLocaleDateString(undefined, {month: 'short', year: months.length > 12 || i === 0 ? '2-digit' : undefined})}</text>`;
+    });
+    svg += '</svg>';
+    $('#repViz').innerHTML = `<div class="legend">${COST_GROUPS.map((g, i) => used[i] ? `<span><span class="sw" style="background:var(--s${i + 1})"></span>${g[1]}</span>` : '').join('')}</div>` + svg + '<div class="tip hidden"></div>';
+    const tip = $('#repViz .tip');
+    $('#repViz svg').addEventListener('mousemove', e => { const h = e.target.closest('.hit'); if (!h) { tip.classList.add('hidden'); return; }
+      const m = months[+h.dataset.i], box = $('#repViz').getBoundingClientRect();
+      tip.innerHTML = `<b>${new Date(m.month + '-01').toLocaleDateString(undefined, {month: 'long', year: 'numeric'})}: ${money0(m.total)}</b><br>` +
+        COST_GROUPS.map((g, i) => m.groups[i] > 0 ? `<span class="sw" style="background:var(--s${i + 1})"></span>${g[1]} ${money0(m.groups[i])}` : '').filter(Boolean).join('<br>');
+      tip.classList.remove('hidden'); tip.style.left = Math.min(box.width - tip.offsetWidth - 4, e.clientX - box.left + 12) + 'px'; tip.style.top = (e.clientY - box.top + 12) + 'px'; });
+    $('#repViz svg').addEventListener('mouseleave', () => tip.classList.add('hidden'));
+  }
+  $('#repTable').innerHTML = '<table><tr><th>Category</th><th style="text-align:right">Total</th><th style="text-align:right">Share</th></tr>' +
+    r.by_category.map(c => `<tr><td>${esc(c.label)}</td><td style="text-align:right">${money(c.total)}</td><td style="text-align:right">${c.share}%</td></tr>`).join('') +
+    '</table><table style="margin-top:8px"><tr><th>Month</th>' + COST_GROUPS.map(g => `<th style="text-align:right">${g[1]}</th>`).join('') + '<th style="text-align:right">Total</th></tr>' +
+    months.map(m => `<tr><td>${m.month}</td>${m.groups.map(v => `<td style="text-align:right">${v ? money0(v) : ''}</td>`).join('')}<td style="text-align:right"><b>${money0(m.total)}</b></td></tr>`).join('') + '</table>';
+}
+function costCatChanged() { const c = (costMeta.categories || []).find(c => c.id === $('#costCat').value);
+  document.querySelectorAll('.renewOnly').forEach(e => e.classList.toggle('hidden', !(c && c.renewal))); }
+function addItemRow(it = {}) {
+  const tr = document.createElement('tr');
+  tr.innerHTML = `<td><select data-k="kind">${costMeta.item_kinds.map(k => `<option ${k === (it.kind || 'part') ? 'selected' : ''}>${k}</option>`).join('')}</select></td>
+    <td><input data-k="description" placeholder="Description" value="${esc(it.description || '')}" style="min-width:160px"></td>
+    <td><input data-k="part_no" placeholder="Part no." value="${esc(it.part_no || '')}" style="width:90px"></td>
+    <td><input data-k="qty" placeholder="Qty" type="number" step="any" value="${it.qty ?? ''}" style="width:64px"></td>
+    <td><input data-k="unit_price" placeholder="Unit $" type="number" step="0.01" value="${it.unit_price ?? ''}" style="width:84px"></td>
+    <td><input data-k="amount" placeholder="Amount $" type="number" step="0.01" value="${it.amount ?? ''}" style="width:90px"></td>
+    <td><button type="button" class="btn small sec" onclick="this.closest('tr').remove(); itemsTotal()" aria-label="Remove line">✕</button></td>`;
+  tr.addEventListener('input', e => { const k = e.target.dataset.k;
+    if (k === 'qty' || k === 'unit_price') { const q = +tr.querySelector('[data-k=qty]').value, u = +tr.querySelector('[data-k=unit_price]').value;
+      if (q && u) tr.querySelector('[data-k=amount]').value = (q * u).toFixed(2); }
+    itemsTotal(); });
+  $('#costItems tbody').appendChild(tr);
+}
+function readItems() { return [...$('#costItems tbody').rows].map(tr => { const g = k => tr.querySelector(`[data-k=${k}]`).value;
+  return {kind: g('kind'), description: g('description').trim(), part_no: g('part_no') || null, qty: numOrNull(g('qty')),
+    unit_price: numOrNull(g('unit_price')), amount: numOrNull(g('amount'))}; }).filter(i => i.description || i.amount != null); }
+function itemsTotal() { const s = readItems().reduce((a, i) => a + (i.amount || 0), 0);
+  $('#costForm').total.placeholder = s ? 'sum of lines: ' + s.toFixed(2) : 'sum of lines'; }
+function renderCostFiles(files) {
+  $('#costFiles').innerHTML = files.length ? '<b>Files</b> ' + files.map(f => `<a class="pill" href="${API}/files/${f.id}" target="_blank" rel="noopener">${f.mime === 'application/pdf' ? '📄' : '🖼'} ${esc(f.filename)}</a>`).join('') : ''; }
+async function costForm(id, draft) {
+  if (!costMeta) await loadCosts();
+  const f = $('#costForm'); f.reset(); $('#costItems tbody').innerHTML = ''; $('#costScanMsg').innerHTML = ''; editAttach = [];
+  const c = id ? await api('/costs/' + id) : {vehicle_id: vid, date: new Date().toISOString().slice(0, 10), category: 'service', items: [], attachments: [], ...(draft || {})};
+  for (const k of ['id', 'vehicle_id', 'category', 'date', 'odometer', 'title', 'vendor', 'reference', 'period_start', 'period_end', 'remind_days', 'gst', 'total', 'notes'])
+    if (f[k]) f[k].value = c[k] ?? '';
+  if (!c.vehicle_id) f.vehicle_id.value = vid;
+  (c.items || []).forEach(addItemRow); if (!(c.items || []).length) addItemRow();
+  renderCostFiles(c.attachments || []);
+  $('#costEditTitle').textContent = id ? 'Edit cost' : draft ? 'Check the scanned invoice' : 'Add a cost';
+  $('#costDel').classList.toggle('hidden', !id);
+  costCatChanged(); itemsTotal();
+  $('#costEdit').classList.remove('hidden'); $('#costEdit').scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+async function saveCost(e) { e.preventDefault(); const o = formData(e.target);
+  const body = {vehicle_id: +o.vehicle_id, date: o.date, category: o.category, odometer: numOrNull(o.odometer), title: o.title || null,
+    vendor: o.vendor || null, reference: o.reference || null, period_start: o.period_start || null, period_end: o.period_end || null, remind_days: o.remind_days || null,
+    gst: numOrNull(o.gst), total: numOrNull(o.total), notes: o.notes || null, items: readItems(), attachment_ids: editAttach};
+  if (body.items.some(i => i.amount == null || !i.description)) { toast('Each line needs a description and an amount', 1); return; }
+  if (body.total == null && !body.items.length) { toast('Enter a total or some lines', 1); return; }
+  try { const c = await api(o.id ? '/costs/' + o.id : '/costs', {method: o.id ? 'PUT' : 'POST', body: JSON.stringify(body)});
+    toast(c.ll_error ? 'Saved (LubeLogger copy failed: ' + c.ll_error + ')' : 'Saved', !!c.ll_error);
+    $('#costEdit').classList.add('hidden'); loadRenewals(); loadReport();
+  } catch (err) { toast(err.message, 1); } }
+async function deleteCost() { const id = $('#costForm').id.value; if (!id || !confirm('Delete this cost (and its LubeLogger copy)?')) return;
+  await api('/costs/' + id, {method: 'DELETE'}); $('#costEdit').classList.add('hidden'); loadRenewals(); loadReport(); }
+// photos are shrunk in the browser before upload: faster for the model, small to store
+async function fileToUpload(file) {
+  if (file.type === 'application/pdf') return {filename: file.name, mime: file.type, data: await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(file); })};
+  const img = await createImageBitmap(file); const s = Math.min(1, 1800 / Math.max(img.width, img.height));
+  const c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return {filename: file.name.replace(/\.\w+$/, '') + '.jpg', mime: 'image/jpeg', data: c.toDataURL('image/jpeg', 0.85)};
+}
+async function scanInvoice(input) {
+  const file = input.files[0]; input.value = ''; if (!file) return;
+  if (!costMeta) await loadCosts();
+  if (!costMeta.scan) { toast('Scanning is off on the server', 1); return; }
+  $('#scanBtn').firstChild.textContent = '⏳ Reading invoice (up to 3 min)… ';
+  try { const up = await fileToUpload(file);
+    const r = await api('/costs/scan', {method: 'POST', body: JSON.stringify({...up, vehicle_id: vid})});
+    const d = r.draft || {};
+    await costForm(null, d.vehicle_id ? d : {...d, vehicle_id: vid});
+    editAttach = [r.attachment.id]; renderCostFiles([r.attachment]);
+    $('#costScanMsg').innerHTML = r.error ? `<p class="warn">${esc(r.error)}</p>` :
+      `<p class="muted">Read by ${esc(d.model || 'the model')}. Check every field before saving.${d.plate ? ' Plate on invoice: ' + esc(d.plate) + '.' : ''}</p>` +
+      (d.warnings || []).map(w => `<p class="warn">⚠ ${esc(w)}</p>`).join('');
+  } catch (e) { toast(e.message, 1); }
+  finally { $('#scanBtn').firstChild.textContent = '📷 Scan invoice '; }
+}
+async function attachFile(input) {
+  const file = input.files[0]; input.value = ''; if (!file) return;
+  const up = await fileToUpload(file), id = $('#costForm').id.value;
+  try { if (id) { const a = await api(`/costs/${id}/files`, {method: 'POST', body: JSON.stringify(up)});
+      const c = await api('/costs/' + id); renderCostFiles(c.attachments); }
+    else { toast('Save the cost first, then attach', 1); }
+  } catch (e) { toast(e.message, 1); } }
+
+// ---------------- renewal reminders
+let reminders = [];
+async function showReminders(force) {
+  try { reminders = await api('/notifications'); } catch { return; }
+  $('#bell').classList.toggle('hidden', !reminders.length); $('#bell').textContent = '🔔 ' + (reminders.length || '');
+  if (!reminders.length) { $('#remPop')?.remove(); if (force) toast('No reminders'); return; }
+  if (!force && sessionStorage.fuelwise_rem_later === reminders.map(r => r.cost_id + ':' + r.lead).join()) return;
+  $('#remPop')?.remove();
+  const d = document.createElement('div'); d.id = 'remPop';
+  d.innerHTML = `<div class="card"><h3 style="margin-top:0">🔔 Renewals</h3>` + reminders.map((r, i) => `<div class="rem">
+      <b>${r.lead < 0 ? '⛔' : '⚠'} ${esc(r.vehicle || 'Vehicle ' + r.vehicle_id)}: ${esc(r.label)} ${esc(r.when)}</b>
+      <div class="muted">${esc(r.period_end)}${r.vendor ? ' · ' + esc(r.vendor) : ''}${r.reference ? ' · no. ' + esc(r.reference) : ''}${r.last_cost ? ' · last paid ' + money(r.last_cost) : ''}</div>
+      <div class="row" style="margin-top:6px"><button class="btn small" onclick="recordRenewal(${i})">Renewed: record it</button>
+        <button class="btn small sec" onclick="dismissReminder(${i})">Dismiss</button></div></div>`).join('') +
+    `<div class="row" style="justify-content:flex-end"><button class="btn sec" onclick="laterReminders()">Later</button></div></div>`;
+  d.addEventListener('click', e => { if (e.target === d) laterReminders(); });
+  document.body.appendChild(d);
+}
+function laterReminders() { sessionStorage.fuelwise_rem_later = reminders.map(r => r.cost_id + ':' + r.lead).join(); $('#remPop')?.remove(); }
+async function dismissReminder(i) { const r = reminders[i];
+  await api('/notifications/dismiss', {method: 'POST', body: JSON.stringify({cost_id: r.cost_id, period_end: r.period_end, lead: r.lead})});
+  showReminders(true); }
+function recordRenewal(i) {
+  const r = reminders[i], iso = d => d.toISOString().slice(0, 10), end = new Date(r.period_end + 'T00:00:00Z');
+  const start = new Date(end.getTime() + 864e5);
+  const len = r.period_start ? Math.round((end - new Date(r.period_start + 'T00:00:00Z')) / 864e5) : 364;
+  const next = new Date(start.getTime() + len * 864e5);
+  $('#remPop')?.remove();
+  show('costs');
+  setTimeout(() => costForm(null, {vehicle_id: r.vehicle_id, category: r.category, vendor: r.vendor, reference: r.reference,
+    title: r.label + ' renewal', period_start: iso(start), period_end: iso(next), total: r.last_cost, remind_days: r.remind_days}), 300);
+}
+let notifyMeta = null;
+async function loadNotify() {
+  notifyMeta = await api('/notify/settings'); const s = notifyMeta.settings, f = $('#nForm');
+  f.remind_days.value = s.remind_days; f.send_hour.value = s.send_hour; f.popup.checked = s.popup; f.email_to.value = s.email_to;
+  $('#costRemind').placeholder = 'default ' + s.remind_days;
+  $('#smtpNote').textContent = notifyMeta.smtp ? `sent from ${notifyMeta.smtp_from}` : 'email needs [smtp] set up in the server config first';
+  $('#haPhones').innerHTML = notifyMeta.ha_phones.length ? notifyMeta.ha_phones.map(t => `<label style="margin:0;color:var(--ink)">
+      <input type="checkbox" value="${esc(t)}" ${s.ha_targets.includes(t) ? 'checked' : ''} style="width:auto"> ${esc(t.replace(/^mobile_app_/, '').replace(/_/g, ' '))}</label>`).join('')
+    : `<span class="muted">${notifyMeta.ha ? 'no phones with the Home Assistant app found' : 'Home Assistant is not set up'}</span>`;
+}
+async function saveNotify(e) { e.preventDefault(); const f = e.target;
+  const body = {remind_days: f.remind_days.value, send_hour: +f.send_hour.value || 9, popup: f.popup.checked, email_to: f.email_to.value,
+    ha_targets: [...$('#haPhones').querySelectorAll('input:checked')].map(x => x.value), app_url: location.origin + location.pathname.replace(/\/[^/]*$/, '')};
+  try { await api('/notify/settings', {method: 'PUT', body: JSON.stringify(body)}); toast('Saved'); loadNotify(); } catch (err) { toast(err.message, 1); } }
+async function testNotify() { $('#nTest').textContent = 'sending…';
+  const r = await api('/notify/test', {method: 'POST'}); $('#nTest').textContent = Object.entries(r).map(([k, v]) => `${k.replace(/^mobile_app_/, '')}: ${v}`).join(' · '); }
+
+// ---------------- drives
+const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+let drMapObj = null, drLayer = null, drSrc = null, drPairsCache = [];
+const fmtDur = s => s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min` : `${Math.round(s / 60)} min`;
+const vName = id => (vehicles.find(v => v.id === id) || {}).name || (id ? 'vehicle ' + id : '—');
+async function loadDrives() {
+  const all = $('#drScope').value === 'all', vq = all ? '' : 'vehicle_id=' + vid;
+  const since = new Date(); since.setMonth(since.getMonth() - (+$('#drMonths').value - 1)); since.setDate(1); since.setHours(0, 0, 0, 0);
+  const [rep, list, pairs] = await Promise.all([api(`/drives-report?months=${$('#drMonths').value}&` + vq),
+    api(`/drives?since=${since.toISOString()}&` + vq), api('/drive-pairs?days=120&' + vq)]);
+  const t = rep.total;
+  $('#drStats').innerHTML = [['Drives', t.drives], ['Km', Math.round(t.km).toLocaleString()], ['Hours', Math.round(t.hours)],
+    ['Fuel (est.)', Math.round(t.litres) + ' L'], ['L/100km (est.)', t.l_100km ?? '–'], ['Fuel cost (est.)', money0(t.cost)],
+    ['Towing km', Math.round(t.towing_km)], ['Over the limit', t.over_limit_pct != null ? t.over_limit_pct + '% of the time' : '–']]
+    .map(([k, v]) => `<span class="stat"><b>${v}</b><span>${k}</span></span>`).join('');
+  $('#drMonthsTbl').innerHTML = '<table><tr><th>Month</th><th>Drives</th><th>Km</th><th>Hours</th><th>Litres</th><th>Cost</th><th>Towing km</th></tr>' +
+    rep.months.map(m => `<tr><td>${m.month}</td><td>${m.drives}</td><td>${Math.round(m.km)}</td><td>${m.hours}</td><td>${Math.round(m.litres)}</td><td>${money0(m.cost)}</td><td>${Math.round(m.towing_km)}</td></tr>`).join('') + '</table>';
+  drPairsCache = pairs;
+  $('#drPairs').innerHTML = pairs.length ? pairs.map((p, i) => `<div style="border-top:1px solid var(--line);padding:8px 0">
+      <b>${esc(p.a_name || 'Place ' + p.a)}</b> ↔ <b>${esc(p.b_name || 'Place ' + p.b)}</b>
+      <span class="pill">${p.count}× in ${p.weeks} wk</span>${p.trip_id ? '<span class="pill">regular trip</span>' : ''}<br>
+      <span class="muted">${p.km} km · ${p.minutes} min · ~${p.litres} L each way · ${p.weekdays.map(d => DOW[d]).join(', ') || 'no fixed days'}
+        ${p.usual_times.length ? ' · usually ' + p.usual_times.join(' & ') : ''}</span>
+      <span style="float:right;white-space:nowrap"><button class="btn small sec" onclick="renamePlace(${p.a}, '${esc(p.a_name || '')}')">Rename A</button>
+        <button class="btn small sec" onclick="renamePlace(${p.b}, '${esc(p.b_name || '')}')">Rename B</button>
+        ${!p.trip_id ? `<button class="btn small" onclick="makeRegular(${i})">Make regular trip</button>` : ''}</span></div>`).join('')
+    : '<p class="muted">Nothing repeated yet. Pairs show up once you\'ve driven between the same two places a couple of times.</p>';
+  $('#drList').innerHTML = list.length ? '<table><tr><th>When</th><th>From → to</th><th>Km</th><th>Time</th><th>L/100km</th><th>Cost</th><th></th></tr>' +
+    list.map(d => `<tr data-id="${d.id}" onclick="showDrive(${d.id})" style="${d.excluded ? 'opacity:.5' : ''}">
+      <td style="white-space:nowrap">${new Date(d.start_t).toLocaleString(undefined, {weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit'})}</td>
+      <td>${esc(d.from_name || '…')} → ${esc(d.to_name || '…')}${all ? `<br><span class="muted">${esc(vName(d.vehicle_id))}</span>` : ''}</td>
+      <td>${d.km.toFixed(1)}</td><td style="white-space:nowrap">${fmtDur(d.duration_s)}</td><td>${d.l_100km ?? ''}</td><td>${d.est_cost != null ? money(d.est_cost) : ''}</td>
+      <td class="muted" style="white-space:nowrap">${d.towing ? '🚛' : ''}${d.over_limit_pct > 5 ? ' ⚠' + Math.round(d.over_limit_pct) + '%' : ''}${d.matched ? '' : ' ~'}${d.source.startsWith('nav:') ? ' 🧭' : ''}</td></tr>`).join('') + '</table>'
+    : '<p class="muted">No drives yet. Set up where drives come from below, then press Update.</p>';
+  loadEff(); loadSources();
+}
+async function refreshDrives() { $('#drRefresh').textContent = '⏳ Updating…';
+  try { const r = await api('/drives/refresh', {method: 'POST'}); toast(`${r.points_added} new fixes, ${r.drives} new drives`); loadDrives(); }
+  catch (e) { toast(e.message, 1); } finally { $('#drRefresh').textContent = '↻ Update'; } }
+async function showDrive(id) {
+  const d = await api('/drives/' + id);
+  $('#drDetail').classList.remove('hidden'); $('#drDetail').scrollIntoView({behavior: 'smooth', block: 'start'});
+  $('#drTitle').textContent = `${d.from_name || '…'} → ${d.to_name || '…'}`;
+  if (!drMapObj) { drMapObj = L.map('drMap'); baseTiles(drMapObj); }
+  if (drLayer) drMapObj.removeLayer(drLayer);
+  drLayer = L.layerGroup([L.polyline(d.geometry, {color: '#1d6fd8', weight: 5, opacity: .8}),
+    ...d.fixes.map(p => L.circleMarker(p, {radius: 2, color: '#b54708', weight: 1}))]).addTo(drMapObj);
+  setTimeout(() => { drMapObj.invalidateSize(); if (d.geometry.length) drMapObj.fitBounds(L.latLngBounds(d.geometry), {padding: [20, 20]}); }, 50);
+  $('#drInfo').innerHTML = [['Start', new Date(d.start_t).toLocaleString()], ['Distance', d.km + ' km' + (d.matched ? '' : ' (not road-matched)')],
+    ['Time', fmtDur(d.duration_s) + ` (${fmtDur(d.moving_s)} moving)`], ['Average', d.avg_kmh ? d.avg_kmh + ' km/h' : '–'],
+    ['Top speed', d.max_kmh ? Math.round(d.max_kmh) + ' km/h' : '–'], ['Climbing', d.climb_m != null ? d.climb_m + ' m' : '–'],
+    ['Fuel (est.)', d.est_litres != null ? `${d.est_litres} L (${d.l_100km} L/100km)` : '–'], ['Cost (est.)', d.est_cost != null ? money(d.est_cost) : '–'],
+    ['Over the limit', d.over_limit_pct != null ? `${d.over_limit_pct}% of the time (limit known ${d.limit_known_pct}%)` : 'limits not known yet'],
+    ['Towing', d.towing ? 'yes' : 'no'], ['Source', `${d.source} · ${d.quality}`]]
+    .map(([k, v]) => `<div><span class="muted">${k}:</span> ${esc(String(v))}</div>`).join('');
+  const f = $('#drForm'); f.id.value = d.id; f.notes.value = d.notes || ''; f.excluded.checked = !!d.excluded;
+  $('#drVeh').innerHTML = '<option value="">—</option>' + vehicles.map(v => `<option value="${v.id}">${esc(v.name)}</option>`).join('');
+  f.vehicle_id.value = d.vehicle_id || '';
+}
+async function saveDrive(e) { e.preventDefault(); const f = e.target;
+  try { await api('/drives/' + f.id.value, {method: 'PUT', body: JSON.stringify({vehicle_id: +f.vehicle_id.value || null,
+      excluded: f.excluded.checked, notes: f.notes.value || null})}); toast('Saved'); loadDrives(); showDrive(+f.id.value); }
+  catch (err) { toast(err.message, 1); } }
+async function renamePlace(id, cur) { const n = prompt('Name this place', cur); if (!n) return;
+  await api('/places/' + id, {method: 'PUT', body: JSON.stringify({name: n})}); loadDrives(); }
+async function makeRegular(i) { const p = drPairsCache[i];
+  const days = prompt('Which days? (0=Mon … 6=Sun, comma-separated)', p.weekdays.join(',')); if (days == null) return;
+  try { const r = await api('/drive-pairs/regular', {method: 'POST', body: JSON.stringify({a: p.a, b: p.b, vehicle_id: vid,
+      weekdays: days.split(',').map(x => +x.trim()).filter(x => x >= 0 && x <= 6)})});
+    toast('Regular trip added (see Trips)'); loadDrives(); } catch (e) { toast(e.message, 1); } }
+async function loadEff() {
+  try { const r = await api('/efficiency?vehicle_id=' + vid);
+    const rows = r.intervals.slice(-12).reverse();
+    $('#drEff').innerHTML = (r.ratio ? `<p><b>${r.ratio}</b>× the model over ${r.intervals_used} fill-up intervals.</p>` : '<p class="muted">Needs full-to-full fill-ups with most of the driving logged in between.</p>') +
+      (rows.length ? '<div style="overflow-x:auto"><table><tr><th>Fill-up</th><th>Litres</th><th>Odometer km</th><th>Logged km</th><th>Coverage</th><th>Model L</th><th>Ratio</th></tr>' +
+        rows.map(x => `<tr><td>${x.to.slice(0, 10)}</td><td>${x.litres}</td><td>${x.odometer_km}</td><td>${x.drive_km}</td><td>${Math.round(100 * x.coverage)}%</td>
+          <td>${x.model_litres ?? ''}</td><td>${x.ratio ?? ''}</td></tr>`).join('') + '</table></div>' : '');
+  } catch (e) { $('#drEff').innerHTML = `<p class="warn">${esc(e.message)}</p>`; } }
+async function loadSources() {
+  drSrc = await api('/tracks/sources');
+  const cur = Object.fromEntries(drSrc.sources.map(s => [s.entity, s]));
+  const ents = [...new Set([...drSrc.sources.map(s => s.entity), ...drSrc.available.map(a => a.entity)])];
+  const nameOf = e => (drSrc.available.find(a => a.entity === e) || {}).name || e;
+  $('#drSources').innerHTML = ents.length ? '<table><tr><th>Use</th><th>Device</th><th>Usually in</th><th>In the car</th><th>Fixes</th></tr>' +
+    ents.map(e => { const s = cur[e] || {}; return `<tr data-e="${esc(e)}"><td><input type="checkbox" class="use" ${cur[e] ? 'checked' : ''} style="width:auto"></td>
+      <td>${esc(nameOf(e))}<br><span class="muted">${esc(e)}</span></td>
+      <td><select class="veh"><option value="">—</option>${vehicles.map(v => `<option value="${v.id}" ${s.vehicle_id === v.id ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></td>
+      <td><input type="checkbox" class="bound" ${s.bound ? 'checked' : ''} style="width:auto"></td>
+      <td class="muted">${s.points ? s.points + (s.last_point ? ' · ' + new Date(s.last_point).toLocaleString() : '') : ''}</td></tr>`; }).join('') + '</table>'
+    : `<p class="muted">${drSrc.ha ? 'No phones with location found in Home Assistant.' : 'Home Assistant is not set up.'}</p>`;
+}
+async function saveSources() {
+  const rows = [...$('#drSources').querySelectorAll('tr[data-e]')].filter(r => r.querySelector('.use').checked)
+    .map(r => ({entity: r.dataset.e, vehicle_id: +r.querySelector('.veh').value || null, bound: r.querySelector('.bound').checked}));
+  try { await api('/tracks/sources', {method: 'PUT', body: JSON.stringify(rows)}); toast('Saved. Press Update to read the last 10 days.'); loadSources(); }
+  catch (e) { toast(e.message, 1); } }
+
+init();
+</script>
+</body>
+</html>

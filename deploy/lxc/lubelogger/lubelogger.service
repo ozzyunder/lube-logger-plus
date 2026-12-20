@@ -1,0 +1,16 @@
+[Unit]
+Description=LubeLogger Vehicle Maintenance Tracker
+After=network.target
+
+[Service]
+Type=simple
+User=lubelogger
+WorkingDirectory=/opt/lubelogger
+ExecStart=/opt/lubelogger/CarCareTracker
+Environment=ASPNETCORE_URLS=http://0.0.0.0:5000
+Environment=LUBELOGGER_LOCALE_OVERRIDE=en-AU
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

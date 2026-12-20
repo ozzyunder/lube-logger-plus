@@ -1,0 +1,14 @@
+{
+  "name": "Fuelwise Navigator",
+  "short_name": "Navigator",
+  "description": "Route planner and navigator that plans fuel stops from live prices and your vehicle's fuel level.",
+  "start_url": "nav",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#111418",
+  "theme_color": "#111418",
+  "icons": [
+    {"src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}
+  ]
+}

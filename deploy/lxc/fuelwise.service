@@ -1,0 +1,21 @@
+[Unit]
+Description=Fuelwise refuelling planner (LubeLogger companion)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=fuelwise
+Group=fuelwise
+WorkingDirectory=/opt/fuelwise
+Environment=FUELWISE_CONFIG=/etc/fuelwise/config.toml
+ExecStart=/opt/fuelwise/.venv/bin/uvicorn fuelwise.app:app --host 0.0.0.0 --port 5080 --proxy-headers --forwarded-allow-ips=*
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/fuelwise
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

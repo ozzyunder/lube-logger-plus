@@ -1,0 +1,12 @@
+.git
+.claude
+.github
+**/__pycache__
+.pytest_cache
+.venv
+*.db
+config.toml
+.env
+tests
+deploy
+docs
