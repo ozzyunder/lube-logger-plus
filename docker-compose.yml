@@ -1,0 +1,35 @@
+# Fuelwise + LubeLogger. Copy .env.example to .env, fill in what you use, then: docker compose up -d
+# LubeLogger: http://<host>:8080   Fuelwise: http://<host>:5080   (put both behind https for phone GPS)
+services:
+  lubelogger:
+    image: ghcr.io/hargata/lubelogger:latest
+    restart: unless-stopped
+    environment:
+      - LC_ALL=${LUBELOGGER_LOCALE:-en_AU.UTF-8}
+      - LANG=${LUBELOGGER_LOCALE:-en_AU.UTF-8}
+    volumes:
+      - lubelogger-data:/App/data
+      - lubelogger-keys:/root/.aspnet/DataProtection-Keys
+    ports:
+      - "${LUBELOGGER_PORT:-8080}:8080"
+
+  fuelwise:
+    image: ${FUELWISE_IMAGE:-ghcr.io/ozzyunder/lube-logger-plus:latest}
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - lubelogger
+    env_file: .env
+    environment:
+      - FUELWISE_LUBELOGGER_URL=http://lubelogger:8080
+    volumes:
+      - fuelwise-data:/data
+      # optional: a full config file instead of (or as well as) .env
+      # - ./config.toml:/config/config.toml:ro
+    ports:
+      - "${FUELWISE_PORT:-5080}:5080"
+
+volumes:
+  lubelogger-data:
+  lubelogger-keys:
+  fuelwise-data:

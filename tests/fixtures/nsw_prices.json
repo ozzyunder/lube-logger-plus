@@ -1,0 +1,8 @@
+{"stations":[
+ {"brandid":"1-GPF1-46","stationid":"1-GPF1-1","brand":"Ampol","code":"1001","name":"Ampol Tweed Heads","address":"1 Wharf St, Tweed Heads NSW 2485","location":{"latitude":-28.18,"longitude":153.54},"state":"NSW"},
+ {"brandid":"x","stationid":"y","brand":"7-Eleven","code":"55","name":"7-Eleven Hobart","address":"2 Main Rd, Hobart TAS 7000","location":{"latitude":-42.88,"longitude":147.32},"state":"TAS"}],
+ "prices":[
+ {"stationcode":"1001","state":"NSW","fueltype":"DL","price":189.9,"lastupdated":"17/12/2026 08:21:00"},
+ {"stationcode":"1001","state":"NSW","fueltype":"E10","price":171.5,"lastupdated":"17/12/2026 08:21:00"},
+ {"stationcode":"1001","state":"NSW","fueltype":"EV","price":0.5,"lastupdated":"17/12/2026 08:21:00"},
+ {"stationcode":"55","state":"TAS","fueltype":"U91","price":185.9,"lastupdated":"16/12/2026 05:00:00 PM"}]}
