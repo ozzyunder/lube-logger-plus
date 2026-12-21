@@ -127,6 +127,25 @@
       <button class="btn" onclick="routeCheckFromHere()">Check from here</button></div>
     <div id="rcOut"></div>
   </div>
+  <div class="card" id="pdCard">
+    <h3 style="margin-top:0">Upcoming drives</h3>
+    <p class="muted" style="margin-top:0">Add long drives you know are coming. The plan below then says when, where and how much to fill, before and during them.</p>
+    <div id="pdList"></div>
+    <form id="pdForm" class="form" onsubmit="savePlanned(event)" style="margin-top:10px">
+      <input type="hidden" name="id">
+      <label>Date <input name="date" type="date" required></label>
+      <label>Leave at (optional) <input name="depart" type="time"></label>
+      <label>From <input name="from" list="pdPlaces" placeholder="where the car will be" autocomplete="off" oninput="delete this.dataset.lat"></label>
+      <label>To <input name="to" list="pdPlaces" required placeholder="town, address or saved place" autocomplete="off" oninput="delete this.dataset.lat"></label>
+      <label>Return <select name="round_trip" onchange="pdRt()"><option value="false">One way</option><option value="true">And back</option></select></label>
+      <label class="pd-ret hidden">Return date <input name="return_date" type="date"></label>
+      <label class="pd-ret hidden">Return leaves at <input name="return_depart" type="time"></label>
+      <label>Towing <select name="towing"><option value="">As set now</option><option value="false">Not towing</option><option value="true">Towing 🚛</option></select></label>
+      <div class="row" style="align-self:end"><button class="btn" id="pdSave">Add drive</button>
+        <button type="button" class="btn sec" onclick="resetPlanned()">Clear</button></div>
+    </form>
+    <datalist id="pdPlaces"></datalist>
+  </div>
   <div class="card"><h3 style="margin-top:0">Planned fills</h3><table id="fills"></table>
     <p class="muted" id="saving"></p></div>
   <div class="card"><h3 style="margin-top:0">Tank projection</h3><div id="chart"></div></div>
@@ -615,7 +634,7 @@ async function loadPlan() {
     <div class="stat"><span class="muted">Towing</span><b>${v.towing ? '🚛 ' + Math.round((v.towing_factor - 1) * 100) + '% more fuel' : 'off'}</b><span class="muted" style="font-size:12px">${esc(v.towing_source || '')}</span></div>
     <div class="stat"><span class="muted">Driving</span><b>${v.km_per_day} km/day</b><span class="muted" style="font-size:12px">${v.background_km_per_day} km/day outside saved trips</span></div>`;
   $('#fills').innerHTML = '<tr><th>When</th><th>Where</th><th>Litres</th><th>Pump c/L</th><th>You pay c/L</th><th>Cost</th><th>Discounts</th></tr>' +
-    (r.fills.length ? r.fills.map(f => `<tr><td>${dayLabel(f.date)}${f.stage === 'en route' ? ' <span class="pill">en route</span>' : ''}</td>
+    (r.fills.length ? r.fills.map(f => `<tr><td>${dayLabel(f.date)}${f.where ? `<br><span class="muted">${esc(f.where)}</span>` : f.stage === 'en route' ? ' <span class="pill">en route</span>' : ''}</td>
       <td>${logo(f.brand, f.station)}<b>${esc(f.station)}</b><br><span class="muted">${esc(f.address || '')}</span></td>
       <td>${f.to_full ? 'fill (~' + Math.round(f.litres) + ')' : Math.round(f.litres)}</td>
       <td>${f.price}${f.forecast ? ' <span class="muted">(forecast)</span>' : ''}</td><td><b>${f.effective_cpl}</b></td>
@@ -623,6 +642,7 @@ async function loadPlan() {
       : '<tr><td colspan="7" class="muted">No fills needed in the planning window.</td></tr>');
   $('#saving').textContent = r.estimated_saving > 0 ? `Compared with filling to full at a typical nearby price whenever you run low, this plan saves about $${r.estimated_saving.toFixed(2)} over the window.` : '';
   chart(r.projection, v.tank_litres, v.reserve_litres, r.fills);
+  loadPlanned(r.drives || []);
   $('#market').innerHTML = r.markets.length ? r.markets.map(m => `<p><b>${esc(m.fuel)} · ${esc(m.market)}</b>: ${m.today_median ?? '–'} c/L median today.
     Model: <span class="pill">${m.model}</span><span class="pill">${m.confidence} confidence</span> ${esc(m.note)}
     ${m.model === 'cycle' ? `<br>Day ${m.days_since_trough} of a ~${m.period_days}-day cycle. ${m.next_rise_in_days ? `<span class="warn">Restoration (price jump) expected in about ${m.next_rise_in_days} day(s).</span>` : ''}` : ''}
@@ -631,6 +651,59 @@ async function loadPlan() {
     `<tr><td>${logo(c.brand, c.station)}<b>${esc(c.station)}</b> <span class="muted">${esc(c.brand)}</span><br><span class="muted">${esc(c.address || '')}</span></td><td>${c.fuel}</td><td>${c.km_from_home}</td>
      <td>${c.price.toFixed(1)}</td><td><b>${c.effective_cpl}</b> ${c.discounts.map(d => `<span class="pill">${esc(d)}</span>`).join('')}</td><td class="muted">${ago(c.updated)}</td></tr>`).join('');
 }
+// ---------------- upcoming drives
+let pdPlaces = null, pdRows = [];
+const isoIn = n => { const d = new Date(); d.setDate(d.getDate() + n); return d.toLocaleDateString('en-CA'); };
+const hm = m => m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`;
+function pdRt() { const f = $('#pdForm'), on = f.round_trip.value === 'true';
+  document.querySelectorAll('.pd-ret').forEach(e => e.classList.toggle('hidden', !on));
+  if (on && !f.return_date.value) f.return_date.value = f.date.value; }
+async function loadPlanned(planDrives) {
+  if (!pdPlaces) { try { pdPlaces = await api('/locations'); } catch { pdPlaces = []; }
+    $('#pdPlaces').innerHTML = pdPlaces.map(l => `<option value="${esc(l.name)}">`).join(''); }
+  const f = $('#pdForm'); if (!f.date.value) f.date.value = isoIn(1);
+  try { pdRows = await api('/planned-drives?vehicle_id=' + (vid || '')); } catch (e) { $('#pdList').innerHTML = `<p class="warn">${esc(e.message)}</p>`; return; }
+  const litres = id => (planDrives || []).filter(x => x.drive_id === id).reduce((a, x) => a + x.litres, 0);
+  $('#pdList').innerHTML = pdRows.length ? pdRows.map((d, i) => `<div style="display:flex;gap:8px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--line)">
+    <div style="flex:1"><b>${dayLabel(d.date)}${d.depart ? ' ' + d.depart : ''}</b>: ${esc(d.from_name)} → <b>${esc(d.to_name)}</b>${d.round_trip ? ` and back${d.return_date !== d.date ? ' ' + dayLabel(d.return_date) : ''}${d.return_depart ? ' ' + d.return_depart : ''}` : ''}
+      <br><span class="muted">${d.out.km} km${d.round_trip ? ' each way' : ''} · about ${hm(d.out.min)}${d.towing ? ' · 🚛 towing' : ''}${litres(d.id) ? ` · ~${Math.round(litres(d.id))} L of fuel` : ''}</span></div>
+    <button class="btn small sec" onclick="editPlanned(${i})">Edit</button><button class="btn small sec" onclick="delPlanned(${d.id})">✕</button></div>`).join('')
+    : '<p class="muted">No upcoming drives.</p>';
+}
+async function resolvePlace(inp) {
+  const t = inp.value.trim();
+  if (inp.dataset.lat) return {name: t, lat: +inp.dataset.lat, lon: +inp.dataset.lon};
+  const saved = (pdPlaces || []).find(l => l.name.toLowerCase() === t.toLowerCase());
+  if (saved) return {name: saved.name, lat: saved.lat, lon: saved.lon};
+  const hits = await api('/geocode?q=' + encodeURIComponent(t));
+  if (!hits.length) throw new Error(`Couldn't find "${t}". Try adding the state, e.g. "${t} NSW".`);
+  toast(`${t}: ${hits[0].name}`);
+  return {name: t.replace(/\b\w/g, c => c.toUpperCase()), lat: hits[0].lat, lon: hits[0].lon};
+}
+async function savePlanned(e) {
+  e.preventDefault(); const f = e.target, b = $('#pdSave');
+  b.disabled = true; b.textContent = 'Working out the route…';
+  try {
+    const to = await resolvePlace(f.to), from = f.from.value.trim() ? await resolvePlace(f.from) : null, rt = f.round_trip.value === 'true';
+    const body = {vehicle_id: vid, date: f.date.value, depart: f.depart.value || null, to_name: to.name, to_lat: to.lat, to_lon: to.lon,
+      round_trip: rt, return_date: rt ? f.return_date.value || f.date.value : null, return_depart: rt ? f.return_depart.value || null : null,
+      towing: f.towing.value === '' ? null : f.towing.value === 'true'};
+    if (from) Object.assign(body, {from_name: from.name, from_lat: from.lat, from_lon: from.lon});
+    const r = await api('/planned-drives' + (f.id.value ? '/' + f.id.value : ''), {method: f.id.value ? 'PUT' : 'POST', body: JSON.stringify(body)});
+    toast(`${f.id.value ? 'Updated' : 'Added'}: ${r.from_name} → ${r.to_name}, ${r.out.km} km`);
+    const keep = f.date.value; resetPlanned(); f.date.value = keep; loadPlan();
+  } catch (err) { toast(err.message, 1); }
+  finally { b.disabled = false; b.textContent = $('#pdForm').id.value ? 'Save changes' : 'Add drive'; }
+}
+function editPlanned(i) { const d = pdRows[i], f = $('#pdForm'); resetPlanned();
+  f.id.value = d.id; f.date.value = d.date; f.depart.value = d.depart || '';
+  f.from.value = d.from_name; Object.assign(f.from.dataset, {lat: d.from_lat, lon: d.from_lon});
+  f.to.value = d.to_name; Object.assign(f.to.dataset, {lat: d.to_lat, lon: d.to_lon});
+  f.round_trip.value = d.round_trip ? 'true' : 'false'; f.return_date.value = d.return_date || ''; f.return_depart.value = d.return_depart || '';
+  f.towing.value = d.towing ? 'true' : 'false'; pdRt(); $('#pdSave').textContent = 'Save changes'; f.scrollIntoView({block: 'center'}); }
+function resetPlanned() { const f = $('#pdForm'); f.reset(); f.id.value = ''; delete f.from.dataset.lat; delete f.to.dataset.lat;
+  f.date.value = isoIn(1); pdRt(); $('#pdSave').textContent = 'Add drive'; }
+async function delPlanned(id) { if (!confirm('Delete this drive?')) return; await api('/planned-drives/' + id, {method: 'DELETE'}); loadPlan(); }
 function dayLabel(iso) { const d = new Date(iso + 'T00:00'); const t = new Date(); t.setHours(0,0,0,0);
   const n = Math.round((d - t) / 864e5); return n === 0 ? '<b>Today</b>' : n === 1 ? 'Tomorrow' : d.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short'}); }
 function ago(ts) { if (!ts) return ''; const m = (Date.now() - new Date(ts)) / 6e4; return m < 90 ? Math.round(m) + ' min ago' : m < 2880 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; }

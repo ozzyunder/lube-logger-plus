@@ -139,7 +139,7 @@ about a week later; the TGP follows refined-product and crude prices. Every 6 ho
 downloads:
 
 * AIP's daily average TGPs for diesel and unleaded in each capital city (2004 onwards),
-* Brent crude and AUD/USD from FRED, plus the latest AUD rate from Frankfurter (ECB),
+* Brent crude (daily spot) from the US EIA, and AUD/USD history from Frankfurter (ECB rates),
 
 and fits, per city and product, a small model of next week's TGP move from the last week's move
 in crude (A$ c/L incl. GST) and in the TGP. It is scored on the most recent two years it wasn't
@@ -155,7 +155,36 @@ high confidence, forecast prices drift by the expected move over the next 7 days
 vs "fill now" accounts for it). Petrol in the cycling cities still mostly follows the retail
 price cycle, which the cycle model handles; the wholesale trend shifts its level.
 
-API: `GET /api/wholesale[?city=Sydney|state=NSW|fuel=DL|vehicle_id=1]`, `POST /api/wholesale/refresh`.
+The city defaults to the capital nearest your position (home if the browser can't get one), and
+the fuel picker takes any mix of Diesel, ULP 91, E10, P95 and P98. Premium diesel has no card of
+its own: it has no separate wholesale series and moves with diesel day to day (in NSW the gap
+held at 3 c/L), so the diesel card quotes today's premium-diesel gap instead.
+
+API: `GET /api/wholesale[?city=Sydney|lat=&lon=|state=NSW|fuels=DL,U91|vehicle_id=1]`, `POST /api/wholesale/refresh`.
+
+## Upcoming drives
+
+*Plan → Upcoming drives* takes journeys you know are coming: "Sydney → Newcastle tomorrow and
+back, Sydney → Brisbane next Monday". Leave *From* blank and the drive starts where the car will
+be (the end of the previous planned drive, else its latest GPS position, else home). When you
+save, Fuelwise fetches the road route once and works out how hilly and fast it is with the same
+fuel model as the navigator, then the planner:
+
+* follows the car: each drive is split into pieces of about a fifth of a usable tank, and only
+  stations near the road at that point (or in the town you leave from) are offered there,
+* moves the car's base to each destination, so days in between use stations near where the car
+  actually is, and regular trips only count on days it is near home,
+* looks far enough ahead to cover the last drive (up to 28 days),
+* then picks, as always, the cheapest set of fills that keeps you above the reserve, using price
+  forecasts and your discounts.
+
+*Planned fills* then reads e.g. "Tomorrow · in Sydney, before leaving: 30 L at …" and
+"Mon 28 Dec · on the way to Brisbane, ~414 km in: fill (~80 L) at …". Drives drop off the list
+once their date (or return date) has passed.
+
+API: `GET /api/planned-drives?vehicle_id=1`, `POST`/`PUT /api/planned-drives[/{id}]`
+`{date, depart?, from_name?, from_lat?, from_lon?, to_name, to_lat, to_lon, round_trip, return_date?, return_depart?, towing?}`,
+`DELETE /api/planned-drives/{id}`.
 
 ## Android app
 
@@ -459,6 +488,7 @@ rest:
 | GET | `/api/vehicles`; PUT `/api/vehicles/{id}/settings`; POST `/api/vehicles/{id}/level` | |
 | CRUD | `/api/discounts`, POST `/api/discounts/{id}/use` | |
 | CRUD | `/api/trips` | |
+| CRUD | `/api/planned-drives` | upcoming one-off drives (see above) |
 | GET | `/api/stations?q=&fuel=`, `/api/history?station_id=&fuel=`, `/api/brands`, `/api/status` | |
 | POST | `/api/poll/{nsw\|qld\|wa}` | poll now |
 | GET/POST | `/api/torque?vehicle=1[&key=]` | Torque Pro web upload (replies `OK!`) |

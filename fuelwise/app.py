@@ -31,7 +31,7 @@ from .providers import CANONICAL_FUELS, REGISTRY
 import fuelwise as fuelwise_pkg
 from . import configure as configure_client, user_agent
 from . import costs, destinations, drivelog, logos, elevation, energy, invoice_ai, maxspeed, notify, tracks
-from . import hadash, phoneapp, wholesale
+from . import hadash, phoneapp, planned, wholesale
 from .telemetry import (SAMPLE_EVERY_S, HomeAssistant, detect_fill, ha_fuel, ha_location, ha_odometer,
                         measured_consumption, parse_torque, parse_ts, settled_level, torque_sample)
 
@@ -111,6 +111,7 @@ async def lifespan(app: FastAPI):
     drivelog.ensure_schema(S.db)
     costs.ensure_schema(S.db)
     phoneapp.ensure_schema(S.db)
+    planned.ensure_schema(S.db)
     S.files_dir = Path(S.cfg.files_dir or Path(S.cfg.db_path).parent / "files")
     S.files_dir.mkdir(parents=True, exist_ok=True)
     S.logos = logos.Logos(Path(S.cfg.db_path).parent / "logos")
@@ -1777,6 +1778,154 @@ async def nav_plan(request: Request, body: NavIn, tz: Optional[str] = None):
     }
 
 
+# ---------------------------------------------------------------- planned drives
+def car_position(vid: int | None) -> tuple[tuple[float, float] | None, str | None]:
+    """Where the car is now: the latest logged GPS point (app, HA phone tracker, navigator) from the
+    last 36 hours, named after a saved place within 2 km. None when nothing recent (= home)."""
+    since = iso(utcnow() - timedelta(hours=36))
+    r = S.db.q1("""SELECT lat, lon FROM drive_points WHERE t >= ? AND lat IS NOT NULL
+                   AND (vehicle_id = ? OR vehicle_id IS NULL) ORDER BY t DESC LIMIT 1""", (since, vid))
+    if not r:
+        return None, None
+    from .geo import haversine_km
+    pos = (r["lat"], r["lon"])
+    best = min(S.db.q("SELECT name, lat, lon FROM locations"), default=None,
+               key=lambda l: haversine_km(*pos, l["lat"], l["lon"]))
+    if best and haversine_km(*pos, best["lat"], best["lon"]) <= 2:
+        return pos, best["name"]
+    home = S.db.home()
+    if home and haversine_km(*pos, *home) <= 2:
+        return pos, "home"
+    return pos, "where the car is now"
+
+
+class PlannedDriveIn(BaseModel):
+    vehicle_id: Optional[int] = None
+    date: str
+    depart: Optional[str] = None
+    from_name: Optional[str] = None
+    from_lat: Optional[float] = None     # blank = where the car will be (end of the previous drive, else now)
+    from_lon: Optional[float] = None
+    to_name: str
+    to_lat: float
+    to_lon: float
+    round_trip: bool = False
+    return_date: Optional[str] = None
+    return_depart: Optional[str] = None
+    towing: Optional[bool] = None
+    detour_km: float = 3.0
+    notes: Optional[str] = None
+
+
+async def _leg_route(vid: int | None, a: tuple[float, float], b: tuple[float, float]) -> dict:
+    """Road route A→B, simplified for storage, plus how this road's fuel use compares with flat driving
+    (hills and speeds from the terrain and speed-limit models; 1.0 when they're unavailable)."""
+    from .geo import simplify
+    route = await osrm_full([a, b])
+    km = route["distance"] / 1000
+    factor = 1.0
+    try:
+        vset = vsettings(vid) if vid else {}
+        fuels = [f.strip().upper() for f in (vset.get("fuels") or "DL").split(",") if f.strip()]
+        rig = energy.Rig.build(vset, None, fuel_kind(fuels))
+        curve, *_ = await route_fuel_curves(route, rig, None, 1.0)
+        if curve.km and curve.km[-1] > 0:
+            factor = min(1.6, max(0.7, (100 * curve.litres[-1] / curve.km[-1]) / energy.reference_l_100km(rig)))
+    except Exception as e:      # terrain tiles down etc.: plain distance x consumption
+        log.warning("planned drive fuel model unavailable: %s", e)
+    path = [[round(p[0], 5), round(p[1], 5)] for p in simplify(route["path"], 0.15)]
+    return {"path": path, "km": round(km, 1), "min": round(route["duration"] / 60), "factor": round(factor, 3)}
+
+
+async def _planned_vals(body: PlannedDriveIn, drive_id: int | None = None) -> list:
+    for d in (body.date, body.return_date):
+        if d:
+            try:
+                date_cls.fromisoformat(d)
+            except ValueError:
+                raise HTTPException(400, f"bad date {d!r} (use YYYY-MM-DD)")
+    if body.round_trip and body.return_date and body.return_date < body.date:
+        raise HTTPException(400, "the return can't be before the drive out")
+    if body.from_lat is None or body.from_lon is None:     # start where the car will be by then
+        prev = S.db.q1("""SELECT * FROM planned_drives WHERE (vehicle_id IS NULL OR vehicle_id = ?) AND id != ?
+                          AND date <= ? ORDER BY date DESC, COALESCE(depart, '08:00') DESC LIMIT 1""",
+                       (body.vehicle_id, drive_id or -1, body.date))
+        if prev and (prev["return_date"] or prev["date"]) >= date_cls.today().isoformat():
+            end = "from" if prev["round_trip"] else "to"      # a return trip ends back where it started
+            body.from_lat, body.from_lon, body.from_name = prev[end + "_lat"], prev[end + "_lon"], prev[end + "_name"]
+        else:
+            pos, name = car_position(body.vehicle_id)
+            if not pos:
+                pos, name = S.db.home(), "home"
+            if not pos:
+                raise HTTPException(400, "give a start point (no home location or recent GPS position)")
+            body.from_lat, body.from_lon = pos
+            body.from_name = body.from_name or name
+    a, b = (body.from_lat, body.from_lon), (body.to_lat, body.to_lon)
+    route = {"out": await _leg_route(body.vehicle_id, a, b)}
+    if body.round_trip:
+        route["back"] = await _leg_route(body.vehicle_id, b, a)
+    towing = body.towing
+    if towing is None and body.vehicle_id:
+        towing = bool(vsettings(body.vehicle_id).get("towing"))
+    return [body.vehicle_id, body.date, body.depart or None, (body.from_name or "start")[:80], body.from_lat, body.from_lon,
+            body.to_name[:80], body.to_lat, body.to_lon, int(body.round_trip),
+            (body.return_date or body.date) if body.round_trip else None, body.return_depart if body.round_trip else None,
+            int(bool(towing)), body.detour_km, body.notes, json.dumps(route, separators=(",", ":")), iso(utcnow())]
+
+
+PD_COLS = ("vehicle_id, date, depart, from_name, from_lat, from_lon, to_name, to_lat, to_lon, round_trip, "
+           "return_date, return_depart, towing, detour_km, notes, route, created_at")
+
+
+def _planned_out(r: dict) -> dict:
+    route = json.loads(r.get("route") or "{}")
+    out = {k: v for k, v in r.items() if k != "route"}
+    for k in ("out", "back"):
+        if route.get(k):
+            out[k] = {x: route[k][x] for x in ("km", "min", "factor")}
+            out[k + "_path"] = route[k]["path"]
+    out["round_trip"] = bool(r["round_trip"])
+    out["towing"] = bool(r["towing"])
+    return out
+
+
+@app.get("/api/planned-drives")
+def list_planned(vehicle_id: Optional[int] = None, request: Request = None, tz: Optional[str] = None, paths: bool = False):
+    today = datetime.now(zone_for(request, tz)).date().isoformat()
+    rows = [_planned_out(r) for r in planned.upcoming(S.db, vehicle_id, today)]
+    if not paths:
+        for r in rows:
+            r.pop("out_path", None)
+            r.pop("back_path", None)
+    return rows
+
+
+@app.post("/api/planned-drives")
+async def add_planned(body: PlannedDriveIn):
+    vals = await _planned_vals(body)
+    rid = S.db.x(f"INSERT INTO planned_drives({PD_COLS}) VALUES ({','.join('?' * len(vals))})", vals)
+    S.cache.clear()
+    return _planned_out(S.db.q1("SELECT * FROM planned_drives WHERE id=?", (rid,)))
+
+
+@app.put("/api/planned-drives/{did}")
+async def update_planned(did: int, body: PlannedDriveIn):
+    if not S.db.q1("SELECT id FROM planned_drives WHERE id=?", (did,)):
+        raise HTTPException(404, "no such planned drive")
+    vals = await _planned_vals(body, did)
+    S.db.x(f"UPDATE planned_drives SET {','.join(c.strip() + '=?' for c in PD_COLS.split(','))} WHERE id=?", vals + [did])
+    S.cache.clear()
+    return _planned_out(S.db.q1("SELECT * FROM planned_drives WHERE id=?", (did,)))
+
+
+@app.delete("/api/planned-drives/{did}")
+def delete_planned(did: int):
+    S.db.x("DELETE FROM planned_drives WHERE id=?", (did,))
+    S.cache.clear()
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------- running costs
 import base64 as _b64
 import secrets as _secrets
@@ -2827,13 +2976,18 @@ async def recommendation_for(vid: int, zone: ZoneInfo | None = None) -> dict:
     settings = S.db.settings()
     trips = resolve_trip_rows(S.db.q("SELECT * FROM trips WHERE active=1 AND (vehicle_id IS NULL OR vehicle_id=?)", (vid,)))
     discounts = S.db.q("SELECT * FROM discounts WHERE active=1")
+    from .planner import load_legs
+    legs = load_legs(planned.upcoming(S.db, vid, datetime.now(zone).date().isoformat()))
+    start_pos, start_name = car_position(vid) if legs else (None, None)
     fuels = [f.strip().upper() for f in (vset.get("fuels") or ("DL" if profile.is_diesel else "U91,E10")).split(",") if f.strip()]
     drift = await asyncio.get_running_loop().run_in_executor(None, lambda: wholesale_drift(fuels))
     fc = Forecaster(S.db, zone.key, int(float(settings.get("horizon_days") or 10)), drift=drift)
     now = datetime.now(zone)
     res = await asyncio.get_running_loop().run_in_executor(
-        None, lambda: plan(S.db, fc, profile, vset, settings, trips, discounts, now))
+        None, lambda: plan(S.db, fc, profile, vset, settings, trips, discounts, now,
+                           legs=legs, start_pos=start_pos, start_name=start_name))
     if isinstance(res, dict) and res.get("ok"):
+        res["car_position"] = {"lat": start_pos[0], "lon": start_pos[1], "name": start_name} if start_pos else None
         home_state = home_state_guess()
         by_product = {}
         for f in fuels:      # one line per wholesale series (PDL and DL both follow diesel)
