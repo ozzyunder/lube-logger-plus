@@ -139,7 +139,7 @@ about a week later; the TGP follows refined-product and crude prices. Every 6 ho
 downloads:
 
 * AIP's daily average TGPs for diesel and unleaded in each capital city (2004 onwards),
-* Brent crude and AUD/USD from FRED, plus the latest AUD rate from Frankfurter (ECB),
+* Brent crude (daily spot) from the US EIA, and AUD/USD history from Frankfurter (ECB rates),
 
 and fits, per city and product, a small model of next week's TGP move from the last week's move
 in crude (A$ c/L incl. GST) and in the TGP. It is scored on the most recent two years it wasn't
@@ -155,7 +155,70 @@ high confidence, forecast prices drift by the expected move over the next 7 days
 vs "fill now" accounts for it). Petrol in the cycling cities still mostly follows the retail
 price cycle, which the cycle model handles; the wholesale trend shifts its level.
 
-API: `GET /api/wholesale[?city=Sydney|state=NSW|fuel=DL|vehicle_id=1]`, `POST /api/wholesale/refresh`.
+The city defaults to the capital nearest your position (home if the browser can't get one), and
+the fuel picker takes any mix of Diesel, ULP 91, E10, P95 and P98. Premium diesel has no card of
+its own: it has no separate wholesale series and moves with diesel day to day (in NSW the gap
+held at 3 c/L), so the diesel card quotes today's premium-diesel gap instead.
+
+API: `GET /api/wholesale[?city=Sydney|lat=&lon=|state=NSW|fuels=DL,U91|vehicle_id=1]`, `POST /api/wholesale/refresh`.
+
+## Upcoming drives
+
+*Plan → Upcoming drives* takes journeys you know are coming: "Sydney → Newcastle tomorrow and
+back, Sydney → Brisbane next Monday". Leave *From* blank and the drive starts where the car will
+be (the end of the previous planned drive, else its latest GPS position, else home). When you
+save, Fuelwise fetches the road route once and works out how hilly and fast it is with the same
+fuel model as the navigator, then the planner:
+
+* follows the car: each drive is split into pieces of about a fifth of a usable tank, and only
+  stations near the road at that point (or in the town you leave from) are offered there,
+* moves the car's base to each destination, so days in between use stations near where the car
+  actually is, and regular trips only count on days it is near home,
+* looks far enough ahead to cover the last drive (up to 28 days),
+* then picks, as always, the cheapest set of fills that keeps you above the reserve, using price
+  forecasts and your discounts.
+
+*Planned fills* then reads e.g. "Tomorrow · in Sydney, before leaving: 30 L at …" and
+"Mon 28 Dec · on the way to Brisbane, ~414 km in: fill (~80 L) at …". Drives drop off the list
+once their date (or return date) has passed.
+
+API: `GET /api/planned-drives?vehicle_id=1`, `POST`/`PUT /api/planned-drives[/{id}]`
+`{date, depart?, from_name?, from_lat?, from_lon?, to_name, to_lat, to_lon, round_trip, return_date?, return_depart?, towing?}`,
+`DELETE /api/planned-drives/{id}`.
+
+## Android app
+
+`android/` is a small native app (no Google Play services) with four tabs: **Plan** (the Fuelwise web app),
+**Navigate** (`/nav`, keeps running while you switch tabs, with spoken directions through Android's
+text-to-speech and the screen kept on), **LubeLogger** (its address comes from `[lubelogger] public_url` /
+`FUELWISE_LUBELOGGER_PUBLIC_URL`, or type it in) and **Logger**, which logs every drive without you touching it:
+
+* **Starts by itself** when the phone connects to a car's Bluetooth head unit you've linked to a vehicle, and
+  ends a few minutes after it disconnects (so a fuel stop doesn't split the trip). A new car's head unit
+  triggers a "which vehicle is this?" notification.
+* **GPS every second** while driving; parked with the radio on it drops to one fix every 15 s.
+* **OBD2 if the car has an adapter** (classic Bluetooth ELM327, or BLE ones such as Veepeak OBDCheck BLE):
+  speed, rpm, fuel rate (PID 5E; petrol cars fall back to MAF), fuel level, coolant, voltage, odometer.
+  Cars that don't report fuel level on PID 2F can use a custom request and formula (e.g. older Toyota
+  diesels). Without an adapter Fuelwise estimates the fuel from the route, hills, speed and load.
+* **Offline first**: trips are queued on the phone and uploaded when Fuelwise is reachable
+  (`POST /api/app/upload`), so it works when the server is only reachable at home or over a VPN.
+
+Uploaded trips become drives in the Drives tab (they take priority over HA phone trackers for the same
+time), with measured litres from the fuel-rate PID when available; fuel-level readings feed the planner
+and fill-up detection like the other OBD2 sources. If `[torque] key` / `FUELWISE_TORQUE_KEY` is set, the app
+must send it (Device key field).
+
+Build: `cd android && ./gradlew assembleRelease` (JDK 17, Android SDK 35). Signing comes from
+`android/keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`; not in git) or the
+`FUELWISE_KEYSTORE*` environment variables; without them the release APK is unsigned.
+
+Setup on the phone: install the APK, enter the Fuelwise address and press Connect, grant permissions
+(location *Allow all the time*, nearby devices, notifications) and battery *Unrestricted*, pick the vehicle
+for each car head unit, and optionally the OBD2 adapter per vehicle. "Allow background start" pairs the head
+unit as a companion device, which lets Android 12+ start trips from the background; "Keep watching"
+(default) keeps a quiet notification so the app is never killed. On Samsung phones also add Fuelwise to
+*Never sleeping apps*.
 
 ## Live vehicle data (OBD2)
 
@@ -381,6 +444,27 @@ fuelwise.example.com {
 
 ### Home Assistant
 
+With `FUELWISE_HA_URL` and `FUELWISE_HA_TOKEN` set, Fuelwise pushes these sensors into Home Assistant every
+5 minutes (no YAML needed; after an HA restart they reappear within 5 minutes):
+
+| Sensor | State (attributes) |
+| --- | --- |
+| `sensor.fuelwise_<model>_fuel_level`, `_fuel`, `_range` | %, litres, km per vehicle (`prado`, `corolla_ascent`…) |
+| `sensor.fuelwise_<model>_advice` | Wait / Fill now (headline, next fill date, station, litres, price, warnings) |
+| `sensor.fuelwise_{diesel,petrol}_average` | median c/L within the home radius (stations, lowest, highest) |
+| `sensor.fuelwise_{diesel,petrol}_best_nearby` | cheapest c/L near home (station, brand, address, km, latitude/longitude) |
+| `sensor.fuelwise_{diesel,petrol}_best_on_route` | cheapest along today's regular/special trips (trip, station) |
+| `sensor.fuelwise_{diesel,petrol}_outlook` | expected change over 7 days in c/L (direction, confidence, text, cycle restoration) |
+| `sensor.fuelwise_next_bill`, `_bills_due` | next registration/insurance/… date; count due in 60 days (items) |
+| `sensor.fuelwise_service_due` | LubeLogger service/part reminders due within 30 days or 1,000 km (items, all) |
+
+A ready-made dashboard tab: `GET /api/ha/dashboard` returns a *sections* view using only built-in cards.
+In HA open your dashboard → ✏️ → ⋮ → *Raw configuration editor* and add it under `views:` (JSON is valid
+YAML). `GET /api/ha/sensors` previews what is pushed; `POST /api/ha/push` pushes now; setting `ha_sensors`
+to `0` turns pushing off.
+
+The older REST-sensor route still works:
+
 `GET /api/summary` returns compact JSON per vehicle:
 
 ```yaml
@@ -404,6 +488,7 @@ rest:
 | GET | `/api/vehicles`; PUT `/api/vehicles/{id}/settings`; POST `/api/vehicles/{id}/level` | |
 | CRUD | `/api/discounts`, POST `/api/discounts/{id}/use` | |
 | CRUD | `/api/trips` | |
+| CRUD | `/api/planned-drives` | upcoming one-off drives (see above) |
 | GET | `/api/stations?q=&fuel=`, `/api/history?station_id=&fuel=`, `/api/brands`, `/api/status` | |
 | POST | `/api/poll/{nsw\|qld\|wa}` | poll now |
 | GET/POST | `/api/torque?vehicle=1[&key=]` | Torque Pro web upload (replies `OK!`) |

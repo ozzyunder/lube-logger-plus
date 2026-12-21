@@ -27,6 +27,7 @@ class Config:
     cors_origins: list[str] = field(default_factory=lambda: ["*"])
     timezone: str = "Australia/Sydney"
     lubelogger_url: str = "http://127.0.0.1:5000"
+    lubelogger_public_url: str = ""   # LubeLogger's address for browsers / the phone app ("" = same as lubelogger_url)
     lubelogger_user: str = ""
     lubelogger_password: str = ""
     lubelogger_date_format: str = "%d/%m/%Y"
@@ -90,6 +91,7 @@ def load(path: str | None = None) -> Config:
         cors_origins=srv.get("cors_origins", ["*"]),
         timezone=_env("timezone", srv.get("timezone", Config.timezone)),
         lubelogger_url=_env("lubelogger_url", ll.get("url", Config.lubelogger_url)).rstrip("/"),
+        lubelogger_public_url=_env("lubelogger_public_url", ll.get("public_url", "")).rstrip("/"),
         lubelogger_user=_env("lubelogger_user", ll.get("username", "")),
         lubelogger_password=_env("lubelogger_password", ll.get("password", "")),
         lubelogger_date_format=_env("lubelogger_date_format", ll.get("date_format", Config.lubelogger_date_format)),

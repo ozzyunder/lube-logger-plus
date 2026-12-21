@@ -117,3 +117,41 @@ def test_parked_phone_jitter_is_not_part_of_the_drive():
     segs = tracks.segment(parked + drive + walk)
     assert len(segs) == 1
     assert segs[0][0]["t"] >= T0 + timedelta(minutes=57) and (segs[0][-1]["t"] - segs[0][0]["t"]).total_seconds() < 20 * 60
+
+
+def test_app_upload_makes_a_drive_with_obd_fuel_and_wins_over_ha(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from fuelwise import phoneapp
+    A.S.db, A.S.cfg, A.S.cache = DB(str(tmp_path / "a.db")), Config(timezone="Australia/Brisbane", maxspeed_url=""), {}
+    A.S.maxspeed = A.maxspeed.MaxSpeed("")
+    A.S.tstate = {}
+    phoneapp.ensure_schema(A.S.db)
+    fixes = leg(HOME, SCHOOL, T0, 12)
+    body = {"device": "phone-1234", "trip": "t1", "vehicle_id": 1, "car": "Toyota Prado", "obd": "connected",
+            "points": [{"t": tracks.iso(p["t"]), "lat": p["lat"], "lon": p["lon"], "speed_kmh": p["speed_kmh"], "acc_m": 5}
+                       for p in fixes],
+            "samples": [{"t": tracks.iso(T0 + timedelta(seconds=2 * i)), "fuel_rate_lph": 6.0, "speed_kmh": 40}
+                        for i in range(int((fixes[-1]["t"] - T0).total_seconds() // 2) + 1)],
+            "ended": False}
+    c = TestClient(A.app)
+    r = c.post("/api/app/upload", json=body)
+    assert r.status_code == 200 and r.json()["points"] == len(fixes)
+    # the same drive seen by an HA phone tracker is skipped
+    A.S.db.set_settings({"track_sources": json.dumps([{"entity": "device_tracker.phone", "vehicle_id": None}])})
+    for p in fixes[::10]:
+        A.S.db.x("INSERT INTO drive_points(source, t, lat, lon, speed_kmh) VALUES (?,?,?,?,?)",
+                 ("ha:device_tracker.phone", tracks.iso(p["t"] + timedelta(seconds=1)), p["lat"], p["lon"], p["speed_kmh"]))
+
+    async def no_match(pts):
+        return None
+
+    async def flat(points, urls, z=12):
+        return [10.0] * len(points)
+    monkeypatch.setattr(tracks, "osrm_match", no_match)
+    monkeypatch.setattr(elevation, "heights", flat)
+    r = asyncio.run(A.process_drives(now=T0 + timedelta(hours=2)))
+    ds = A.S.db.q("SELECT * FROM drives")
+    assert r["drives"] == 1 and ds[0]["source"] == "app:phone-1234" and ds[0]["vehicle_id"] == 1
+    hours = (tracks.parse_t(ds[0]["end_t"]) - tracks.parse_t(ds[0]["start_t"])).total_seconds() / 3600
+    assert abs(ds[0]["obd_litres"] - 6.0 * hours) < 0.05 and ds[0]["obd_cover"] > 0.9
+    assert c.post("/api/app/upload", json={**body, "device": "x"}).status_code == 400

@@ -14,6 +14,11 @@ Model
   total spend + a per-stop penalty, with the fuel left at the end credited at the typical price
   (so it doesn't "win" by running the tank dry, nor by hoarding before a price drop).
   Running below the reserve is allowed only at a steep penalty, which is reported as a warning.
+* Planned drives ("legs": Sydney → Newcastle tomorrow, Sydney → Brisbane next week) follow the car:
+  each leg is cut into pieces of about a fifth of a usable tank, and the stations offered at a
+  piece are the ones along the road near that point, so a fill is planned where the car will
+  actually be. The car's base (whose nearby stations are offered on days without drives) moves
+  to each leg's destination; regular trips only count on days the base is near home.
 """
 from __future__ import annotations
 
@@ -27,7 +32,7 @@ from zoneinfo import ZoneInfo
 from .db import DB, brand_key, fuel_bonus, fuel_extra, fuel_tolerance
 from .discounts import Discount, best_fill_cost
 from .forecast import Forecaster, MarketModel
-from .geo import bbox_around, haversine_km, point_polyline_km, polyline_length_km
+from .geo import bbox_around, haversine_km, locate_on_polyline, point_polyline_km, polyline_length_km
 from .lubelogger import VehicleProfile, estimate_level
 
 UNIT = 2.5            # litres per DP unit
@@ -97,6 +102,57 @@ def load_trips(rows: list[dict], home: tuple[float, float] | None, road_factor: 
     return trips
 
 
+@dataclass
+class Leg:
+    """One planned drive from A to B on a given day (a return trip is two legs)."""
+    drive_id: int
+    date: date
+    origin: tuple[float, float]
+    dest: tuple[float, float]
+    origin_name: str
+    dest_name: str
+    path: list[tuple[float, float]]
+    km: float
+    hour: float | None = None       # planned departure, local time
+    factor: float = 1.0             # this road's fuel use vs flat-road consumption (hills, speeds)
+    towing: bool = False
+    detour_km: float = 3.0
+
+    @property
+    def name(self) -> str:
+        return f"{self.origin_name} → {self.dest_name}"
+
+
+def load_legs(rows: list[dict]) -> list[Leg]:
+    """Legs from planned_drives rows (the road route is stored on the row when it is saved)."""
+    out = []
+    for r in rows:
+        try:
+            route = json.loads(r.get("route") or "{}")
+        except ValueError:
+            route = {}
+        a, b = (r["from_lat"], r["from_lon"]), (r["to_lat"], r["to_lon"])
+        an, bn = r.get("from_name") or "start", r.get("to_name") or "destination"
+
+        def hr(s):
+            try:
+                h, m = (s or "").split(":")[:2]
+                return int(h) + int(m) / 60
+            except ValueError:
+                return None
+        for key, d, o, t, on, tn, dep in (("out", r["date"], a, b, an, bn, r.get("depart")),
+                                          ("back", r.get("return_date") or r["date"], b, a, bn, an, r.get("return_depart"))):
+            if key == "back" and not r.get("round_trip"):
+                continue
+            rt = route.get(key) or {}
+            path = [tuple(p) for p in rt.get("path") or [o, t]]
+            km = float(rt.get("km") or haversine_km(*o, *t) * 1.25)
+            out.append(Leg(drive_id=r["id"], date=date.fromisoformat(d), origin=o, dest=t, origin_name=on,
+                           dest_name=tn, path=path, km=km, hour=hr(dep), factor=float(rt.get("factor") or 1.0),
+                           towing=bool(r.get("towing")), detour_km=float(r.get("detour_km") or 3.0)))
+    return sorted(out, key=lambda l: (l.date, l.hour if l.hour is not None else 8.0))
+
+
 DEFAULT_TOW_FACTOR = 1.2
 
 
@@ -127,6 +183,7 @@ class Step:
     litres_used: float       # consumed after any fill at this step
     options: list[dict] = field(default_factory=list)
     trips: list[str] = field(default_factory=list)
+    where: str = ""
 
 
 def _f(s: dict, key: str, default: float) -> float:
@@ -137,7 +194,9 @@ def _f(s: dict, key: str, default: float) -> float:
 
 
 def plan(db: DB, fc: Forecaster, profile: VehicleProfile, vset: dict, settings: dict,
-         trip_rows: list[dict], discount_rows: list[dict], now: datetime | None = None) -> dict:
+         trip_rows: list[dict], discount_rows: list[dict], now: datetime | None = None,
+         legs: list[Leg] | None = None, start_pos: tuple[float, float] | None = None,
+         start_name: str | None = None) -> dict:
     tz = fc.tz
     now = now or datetime.now(tz)
     today = now.date()
@@ -178,6 +237,9 @@ def plan(db: DB, fc: Forecaster, profile: VehicleProfile, vset: dict, settings: 
     max_age = _f(settings, "max_price_age_days", 4)
     d0, d1 = _f(settings, "drive_start_hour", 7), _f(settings, "drive_end_hour", 19)
 
+    legs = [l for l in (legs or []) if l.date >= today]
+    if legs:   # look far enough ahead to cover the last planned drive
+        horizon = max(horizon, min(28, (legs[-1].date - today).days + 2))
     trips = load_trips(trip_rows, home, road_factor)
     regular_daily = sum(t.km_total * len(t.weekdays) for t in trips if t.kind == "regular") / 7
     background = max(0.0, km_day_hist - regular_daily)
@@ -218,21 +280,74 @@ def plan(db: DB, fc: Forecaster, profile: VehicleProfile, vset: dict, settings: 
     discounts = [Discount.from_row(d) for d in discount_rows]
 
     # ---- steps ----------------------------------------------------------------
+    usable = max(1.0, tank - reserve)
+    near_cache: dict = {}
+
+    def near(pt, label):
+        k = (round(pt[0], 3), round(pt[1], 3))
+        if k not in near_cache:
+            near_cache[k] = stations_near_path([pt], home_r)
+        return [{**r, "_where": label} for r in near_cache[k]]
+
+    leg_rows = {}
+    for i, l in enumerate(legs):
+        geo_km = polyline_length_km(l.path) or l.km
+        sc = l.km / geo_km if geo_km else 1.0
+        leg_rows[i] = [{**r, "_along": locate_on_polyline((r["lat"], r["lon"]), l.path)[1] * sc}
+                       for r in stations_near_path(l.path, l.detour_km)]
+
+    def dedupe(rows):
+        out = {}
+        for r in rows:
+            out.setdefault((r["id"], r["fuel"]), r)
+        return list(out.values())
+
+    base, base_name = (start_pos or home), (start_name or "home")
     steps: list[Step] = []
     for k in range(horizon):
         d = today + timedelta(days=k)
-        todays = [t for t in trips if t.km_on(d) > 0]
         base_c = cons_tow if towing_now else cons
-        litres = (background * base_c + sum(t.km_on(d) * (cons_tow if (t.towing or towing_now) else cons)
-                                            for t in todays)) / 100
+        frac = 1.0
         if k == 0:
             frac = min(1.0, max(0.0, (d1 - (now.hour + now.minute / 60)) / max(1.0, d1 - d0)))
-            litres *= frac
+        day_legs = [(i, l) for i, l in enumerate(legs) if l.date == d]
+        if day_legs:
+            pending: list[dict] = []
+            for i, l in day_legs:
+                if haversine_km(*base, *l.origin) > 30:
+                    warnings.append(f"The plan assumes the car gets to {l.origin_name} before {l.date:%a %d %b} "
+                                    f"(it will be in {base_name}). Add that drive too if it's in this car.")
+                    pending = []
+                lc = cons_tow if l.towing else cons
+                need = l.km * lc * l.factor / 100
+                n = max(1, math.ceil(need / (0.2 * usable)))
+                seg = l.km / n
+                for j in range(n):
+                    opts = [{**r, "_where": f"on the way to {l.dest_name}, ~{r['_along']:.0f} km in"}
+                            for r in leg_rows[i] if (j - 0.5) * seg <= r["_along"] < (j + 0.5) * seg]
+                    if j == 0:
+                        opts = near(l.origin, f"in {l.origin_name}, before leaving") + pending + opts
+                    steps.append(Step(k, d, "leave" if j == 0 else "en route", need / n, trips=[l.name],
+                                      options=dedupe(opts), where=l.name))
+                pending = [{**r, "_where": f"near {l.dest_name}"} for r in leg_rows[i] if r["_along"] >= (n - 0.5) * seg]
+                base, base_name = l.dest, l.dest_name
+            steps.append(Step(k, d, "arrive", background * base_c * frac / 200, trips=[],
+                              options=dedupe(near(base, f"in {base_name}") + pending), where=f"in {base_name}"))
+            continue
+        at_home = haversine_km(*base, *home) <= market_r
+        if not at_home:   # away: local driving only, stations near where the car is
+            steps.append(Step(k, d, "start", background * base_c * frac / 100, trips=[],
+                              options=near(base, f"in {base_name}"), where=f"in {base_name}"))
+            continue
+        todays = [t for t in trips if t.km_on(d) > 0]
+        litres = (background * base_c + sum(t.km_on(d) * (cons_tow if (t.towing or towing_now) else cons)
+                                            for t in todays)) / 100
+        litres *= frac
         route_keys = {(r["id"], r["fuel"]) for t in todays for r in trip_opts.get(t.id, [])}
         home_keys = {(r["id"], r["fuel"]) for r in home_opts}
         if todays and route_keys:
             # enough en-route stops that each leg uses well under a usable tank
-            n_route = max(1, math.ceil(litres / (0.6 * max(1.0, tank - reserve))) - 1)
+            n_route = max(1, math.ceil(litres / (0.6 * usable)) - 1)
             chunk = litres / (n_route + 1)
             names = [t.name for t in todays]
             steps.append(Step(k, d, "start", chunk, trips=names,
@@ -375,6 +490,7 @@ def plan(db: DB, fc: Forecaster, profile: VehicleProfile, vset: dict, settings: 
                 "discounts": [d.name for d in used],
                 "discount_ids": [d.id for d in used],
                 "level_before": round(lvl, 1),
+                "where": o.get("_where") or ("near home" if legs else ""), "drive": st.where if st.stage in ("leave", "en route") else "",
             })
             spend += cost
             lvl += litres
@@ -382,7 +498,7 @@ def plan(db: DB, fc: Forecaster, profile: VehicleProfile, vset: dict, settings: 
             m = nm
         lvl -= st.litres_used
         projection.append({"date": st.date.isoformat(), "stage": st.stage, "level": round(lvl, 1),
-                           "used": round(st.litres_used, 1), "trips": st.trips})
+                           "used": round(st.litres_used, 1), "trips": st.trips, "where": st.where})
         if lvl < reserve and not any(w.startswith("Fuel would drop below") for w in warnings):
             warnings.append(f"Fuel would drop below the {reserve:.0f} L reserve from {st.date:%a %d %b} "
                             f"({'no stations with current prices nearby or on the route' if not st.options else 'check trips and tank size'}).")
@@ -407,13 +523,15 @@ def plan(db: DB, fc: Forecaster, profile: VehicleProfile, vset: dict, settings: 
     nxt = fills[0] if fills else None
     if fill_now:
         headline = (f"Fill {'to full (~' + str(round(fill_now['litres'])) + ' L)' if fill_now['to_full'] else str(round(fill_now['litres'])) + ' L'}"
-                    f" today at {fill_now['station']}: {fill_now['price']} c/L"
+                    f" today at {fill_now['station']}"
+                    + (f" ({fill_now['where']})" if fill_now["drive"] else "") + f": {fill_now['price']} c/L"
                     + (f", {fill_now['effective_cpl']} c/L after {', '.join(fill_now['discounts'])}" if fill_now['discounts'] else ""))
         action = "fill"
     elif nxt:
         when = "tomorrow" if nxt["day"] == 1 else f"{datetime.fromisoformat(nxt['date']):%A %d %b}"
         headline = (f"No need to fill today. Best next fill: {when} at {nxt['station']} "
-                    f"(~{nxt['price']} c/L forecast" + (f", {nxt['effective_cpl']} after discounts" if nxt['discounts'] else "") + ")")
+                    + (f"({nxt['where']}) " if nxt["drive"] else "")
+                    + f"(~{nxt['price']} c/L forecast" + (f", {nxt['effective_cpl']} after discounts" if nxt['discounts'] else "") + ")")
         action = "wait"
     else:
         headline = f"No fill needed in the next {horizon} days."
@@ -456,5 +574,9 @@ def plan(db: DB, fc: Forecaster, profile: VehicleProfile, vset: dict, settings: 
         "cheapest_now": today_list[:15],
         "trips": [{"id": t.id, "name": t.name, "kind": t.kind, "km": round(t.km_total, 1),
                    "stations_on_route": len(trip_opts.get(t.id, []))} for t in trips],
+        "drives": [{"drive_id": l.drive_id, "date": l.date.isoformat(), "name": l.name, "km": round(l.km),
+                    "litres": round(l.km * (cons_tow if l.towing else cons) * l.factor / 100, 1),
+                    "stations_on_route": len(leg_rows[i])} for i, l in enumerate(legs)],
+        "horizon_days": horizon,
         "warnings": warnings,
     }

@@ -29,6 +29,7 @@ geocoder_url = "https://nominatim.openstreetmap.org"
 
 [lubelogger]
 url = "http://127.0.0.1:8080"     # where Fuelwise reaches LubeLogger
+# public_url = "https://lubelogger.example.com"   # LubeLogger's address for the phone app (if url is internal)
 # username = ""                    # only if LubeLogger auth is enabled
 # password = ""
 date_format = "%d/%m/%Y"          # how your LubeLogger locale prints dates

@@ -140,3 +140,44 @@ def test_towing_uses_more_fuel():
     used0 = sum(p["used"] for p in r0["projection"])
     used1 = sum(p["used"] for p in r1["projection"])
     assert abs(used1 / used0 - 1.3) < 0.02
+
+
+def test_planned_drives_fill_where_the_car_will_be():
+    """Car is in Sydney: Sydney -> Newcastle and back tomorrow, then Sydney -> Brisbane (home) in a week.
+    Fills must come from stations the car passes, and fuel must stay above the reserve throughout."""
+    from fuelwise.planner import Leg
+    db = make_db(phase_today=5, n_stations=4)          # Brisbane stations only near home
+    syd, ncl = (-33.87, 151.21), (-32.93, 151.75)
+    today = datetime.now(TZ).date()
+    line = [(syd[0] + (HOME[0] - syd[0]) * f / 20, syd[1] + (HOME[1] - syd[1]) * f / 20) for f in range(21)]
+    st = [{"id": "nsw:syd", "provider": "nsw", "name": "Sydney Servo", "brand": "BP", "address": "", "postcode": "2000",
+           "state": "NSW", "lat": syd[0], "lon": syd[1] + 0.01},
+          {"id": "nsw:ncl", "provider": "nsw", "name": "Newcastle Servo", "brand": "BP", "address": "", "postcode": "2300",
+           "state": "NSW", "lat": ncl[0], "lon": ncl[1] + 0.01}]
+    st += [{"id": f"nsw:hwy{f}", "provider": "nsw", "name": f"Highway {f}", "brand": "Ampol", "address": "",
+            "postcode": "2000", "state": "NSW", "lat": line[f][0], "lon": line[f][1] + 0.005} for f in range(3, 19, 3)]
+    db.upsert_stations(st)
+    for s in st:
+        for k in range(3, -1, -1):
+            ts = datetime.now(timezone.utc) - timedelta(days=k, minutes=10)
+            db.record_prices([{"station_id": s["id"], "fuel": "DL", "reported_at": iso(ts),
+                               "price": 175.0 if s["id"] == "nsw:hwy9" else 195.0}])
+    out_km, ret = 160.0, 920.0
+    legs = [Leg(1, today + timedelta(days=1), syd, ncl, "Sydney", "Newcastle", [syd, ncl], out_km),
+            Leg(1, today + timedelta(days=1), ncl, syd, "Newcastle", "Sydney", [ncl, syd], out_km, hour=17),
+            Leg(2, today + timedelta(days=7), syd, HOME, "Sydney", "Home", line, ret)]
+    st_ = db.settings()
+    fc = Forecaster(db, "Australia/Brisbane", 10)
+    vset = {"tank_litres": 90, "reserve_litres": 10, "fuels": "DL", "level_litres": 30, "level_odometer": 100000, "level_at": "x"}
+    r = plan(db, fc, profile(), vset, st_, [], [], datetime.now(TZ).replace(hour=8, minute=0),
+             legs=legs, start_pos=syd, start_name="Sydney")
+    assert r["ok"], r
+    assert not [w for w in r["warnings"] if "reserve" in w or "assumes" in w], r["warnings"]
+    week = (today + timedelta(days=7)).isoformat()
+    for f in r["fills"]:
+        if f["date"] < week:      # away from home until the Brisbane drive: no Brisbane stations
+            assert f["station_id"].startswith("nsw:"), f
+        assert f["where"], f
+    assert any(f["station_id"] == "nsw:hwy9" for f in r["fills"])   # the cheap highway stop is used
+    assert min(p["level"] for p in r["projection"]) >= 9.5
+    assert len(r["drives"]) == 3 and r["drives"][2]["litres"] > 100

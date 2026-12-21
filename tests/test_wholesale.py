@@ -110,3 +110,20 @@ def test_state_at():
            (-28.2, 153.54): "NSW", (-35.28, 149.13): "NSW", (-36.08, 146.92): "NSW",
            (-36.12, 146.89): "VIC", (-36.9, 149.24): "NSW", (-37.57, 149.92): "VIC", (-37.83, 147.63): "VIC"}
     assert {p: W.state_at(*p) for p in pts} == pts
+
+
+def test_eia_weekly_rows_and_fx_history():
+    html = """<tr>\n <td class='B6'>&nbsp;&nbsp;2026 Dec-28 to Jan- 1</td>\n <td class='B3'>84.28</td>\n
+    <td class='B3'>83.33</td>\n <td class='B3'></td>\n <td class='B3'>85.10</td>\n <td class='B3'></td>\n </tr>"""
+    from fuelwise import wholesale
+    b = wholesale.parse_eia_weekly(html)
+    assert b == {"2026-12-28": 84.28, "2026-12-29": 83.33, "2026-12-31": 85.10}
+    fx = wholesale.parse_fx_history({"rates": {"2026-12-18": {"AUD": 1.6}, "2026-12-17": {"AUD": 0}}})
+    assert fx == {"2026-12-18": 0.625}
+
+
+def test_nearest_capital():
+    assert W.nearest_city(-27.97, 153.40) == "Brisbane"        # Gold Coast
+    assert W.nearest_city(-34.42, 150.89) == "Sydney"        # Wollongong
+    assert W.nearest_city(-36.0, 146.9) == "Melbourne"       # Albury
+    assert "PDL" not in W.OUTLOOK_FUELS
