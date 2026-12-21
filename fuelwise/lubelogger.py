@@ -78,6 +78,10 @@ class LubeLogger:
     async def gas_records(self, vid: int) -> list[dict]:
         return await self._get("/api/vehicle/gasrecords", vehicleId=vid)
 
+    async def reminders(self, vid: int) -> list[dict]:
+        """Service / part reminders with LubeLogger's urgency (NotUrgent, Urgent, VeryUrgent, PastDue)."""
+        return await self._get("/api/vehicle/reminders", vehicleId=vid)
+
     async def odometer_records(self, vid: int) -> list[dict]:
         try:
             return await self._get("/api/vehicle/odometerrecords", vehicleId=vid)

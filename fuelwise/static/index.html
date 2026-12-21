@@ -211,15 +211,20 @@
 
 <section id="t-prices" class="hidden">
   <div class="card">
-    <div class="row"><h3 style="margin:0;flex:1">Wholesale trend: where pump prices are heading</h3>
-      <select id="wCity" style="width:auto" onchange="loadWholesale()"></select></div>
+    <h3 style="margin:0">Wholesale trend: where pump prices are heading</h3>
+    <div class="row" style="margin-top:8px">
+      <select id="wCity" style="flex:1" onchange="loadWholesale()"></select>
+      <div class="ms" id="wFuels" style="flex:1"><button type="button" class="btn sec" style="width:100%" onclick="toggleWFuels(event)"><span id="wFuelsTxt">Fuels</span> ▾</button>
+        <div class="msPanel hidden" id="wFuelsPanel" style="left:auto;right:0;max-width:min(300px,85vw)"></div></div>
+    </div>
     <p class="muted" style="margin-top:6px">Pump prices follow the <b>terminal gate price</b> (TGP, the wholesale price at the fuel terminal) about a week later, and the TGP follows crude oil.
       The outlook comes from the last week's moves in Brent crude (in A$) and the TGP, checked against the last two years of data.</p>
     <div id="wCards"></div>
   </div>
   <div class="card">
-    <div class="row"><input id="pq" placeholder="search name / brand / suburb (blank = near home)" style="flex:1">
-      <select id="pf" style="width:auto"></select><button class="btn" onclick="loadPrices()">Search</button></div>
+    <input id="pq" placeholder="Search name, brand or suburb (blank = near home)" style="width:100%;box-sizing:border-box"
+      onkeydown="if (event.key === 'Enter') loadPrices()">
+    <div class="row" style="margin-top:8px"><select id="pf" style="flex:1"></select><button class="btn" onclick="loadPrices()">Search</button></div>
   </div>
   <div class="card"><table id="pList"></table></div>
 </section>
@@ -736,7 +741,7 @@ const ARROW = {up: '⬆', down: '⬇', steady: '➡'};
 const fmtC = v => v == null ? '–' : (v > 0 ? '+' : '') + v.toFixed(1);
 function wholesaleLine(c) {
   if (!c.ok || c.pump_next_7d == null) return '';
-  const what = c.product === 'diesel' ? 'Diesel' : 'Petrol';
+  const what = (status && status.fuels && status.fuels[c.fuel]) || (c.product === 'diesel' ? 'Diesel' : 'Petrol');
   const verb = c.direction === 'up' ? 'likely to rise' : c.direction === 'down' ? 'likely to fall' : 'likely to hold steady';
   return `${ARROW[c.direction]} <b>${what}</b> in ${esc(c.city)} ${verb}: about <b>${fmtC(c.pump_next_7d)} c/L</b> at the pump over the next week (${esc(c.confidence)} confidence).`;
 }
@@ -747,11 +752,40 @@ function sparkline(series, key, w = 300, h = 60, color = '#3e8bff') {
   return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="width:100%;height:${h}px"><polyline fill="none" stroke="${color}" stroke-width="2" points="${d}"/></svg>
     <div class="row muted" style="font-size:12px;justify-content:space-between"><span>${pts[0].day} · ${ys[0].toFixed(1)}</span><span>${lo.toFixed(1)}–${hi.toFixed(1)}</span><span>${pts[pts.length - 1].day} · ${ys[ys.length - 1].toFixed(1)}</span></div>`;
 }
+// city: "" = the capital nearest to you (GPS; home if no fix). Fuels: multi-select, remembered.
+let wPos = null, wFuels = null;
+try { wFuels = JSON.parse(localStorage.fuelwise_wfuels || 'null'); } catch {}
+function toggleWFuels(e) { if (e) e.stopPropagation(); $('#wFuelsPanel').classList.toggle('hidden'); }
+document.addEventListener('click', e => { const p = $('#wFuelsPanel'); if (p && !p.classList.contains('hidden') && !e.target.closest('#wFuels')) p.classList.add('hidden'); });
+function buildWFuels(opts, chosen) {
+  const P = $('#wFuelsPanel');
+  if (!P.dataset.built) {
+    P.innerHTML = opts.map(o => `<label><input type="checkbox" data-f="${o.code}"> ${esc(o.name)}</label>`).join('') +
+      `<p class="muted" style="font-size:12px;margin:6px 0 0">Premium diesel follows diesel (shown on the diesel card).</p>` +
+      `<div class="row" style="margin-top:8px"><button type="button" class="btn small" onclick="toggleWFuels()">Done</button></div>`;
+    P.addEventListener('change', () => {
+      const sel = [...P.querySelectorAll('[data-f]:checked')].map(x => x.dataset.f);
+      wFuels = sel.length ? sel : null; localStorage.fuelwise_wfuels = JSON.stringify(wFuels); loadWholesale();
+    });
+    P.dataset.built = '1';
+  }
+  P.querySelectorAll('[data-f]').forEach(x => x.checked = chosen.includes(x.dataset.f));
+  const names = chosen.map(c => (opts.find(o => o.code === c) || {name: c}).name);
+  $('#wFuelsTxt').textContent = names.length <= 2 ? names.join(', ') : `${names.length} fuels`;
+}
 async function loadWholesale() {
   const city = $('#wCity').value;
-  let r; try { r = await api(`/wholesale?vehicle_id=${vid || ''}${city ? '&city=' + encodeURIComponent(city) : ''}`); }
+  if (!city && !wPos) { try { const c = await Promise.race([gps(), new Promise((_, rej) => setTimeout(() => rej(new Error('slow')), 6000))]); wPos = [c.latitude, c.longitude]; } catch { wPos = false; } }
+  const q = [`vehicle_id=${vid || ''}`];
+  if (city) q.push('city=' + encodeURIComponent(city)); else if (wPos) q.push(`lat=${wPos[0].toFixed(3)}`, `lon=${wPos[1].toFixed(3)}`);
+  if (wFuels) q.push('fuels=' + wFuels.join(','));
+  const seq = (loadWholesale.seq = (loadWholesale.seq || 0) + 1);
+  let r; try { r = await api('/wholesale?' + q.join('&')); }
   catch (e) { $('#wCards').innerHTML = `<p class="warn">${esc(e.message)}</p>`; return; }
-  if (!$('#wCity').options.length) $('#wCity').innerHTML = '<option value="">Home state</option>' + r.cities.map(c => `<option>${c}</option>`).join('');
+  if (seq !== loadWholesale.seq) return;          // a newer request (fuel/city changed) is on its way
+  if (!$('#wCity').options.length) $('#wCity').innerHTML = '<option value="">Nearest capital</option>' + r.cities.map(c => `<option>${c}</option>`).join('');
+  if (!city) $('#wCity').options[0].textContent = `Nearest: ${r.city || '?'}${wPos ? '' : ' (home)'}`;
+  buildWFuels(r.fuel_options || [], wFuels || r.fuels || []);
   $('#wCards').innerHTML = r.cards.map(c => {
     if (!c.ok) return `<p class="muted">${esc(c.fuel)}: ${esc(c.why || 'no data')}</p>`;
     const m = c.model || {}, rt = c.retail;
@@ -761,6 +795,7 @@ async function loadWholesale() {
         <tr><th>Terminal gate price</th><td><b>${c.tgp.toFixed(1)} c/L</b> on ${c.tgp_day}${c.stale_days > 3 ? ` <span class="warn">(${c.stale_days} days old)</span>` : ''} · last 7 days ${fmtC(c.tgp_change_7d)}</td></tr>
         <tr><th>Brent crude in A$</th><td>${c.crude_cpl ?? '–'} c/L incl. GST · last 7 days ${fmtC(c.crude_change_7d)}</td></tr>
         <tr><th>Expected TGP move, next 7 days</th><td>${fmtC(c.tgp_next_7d)} c/L</td></tr>
+        ${c.premium_diesel ? `<tr><th>Premium diesel</th><td>moves with diesel; currently ${fmtC(c.premium_diesel.median_cpl)} c/L dearer (median of ${c.premium_diesel.stations} stations)</td></tr>` : ''}
         ${rt ? `<tr><th>Pump vs TGP (${esc(c.fuel)})</th><td>median ${rt.retail_median} c/L across ${rt.stations} stations: margin ${fmtC(rt.margin_now)} c/L${rt.margin_typical != null ? `, usually ${fmtC(rt.margin_typical)}` : ` (usual margin needs 10+ days of history, have ${rt.history_days})`}</td></tr>` : ''}
         <tr><th>Track record</th><td class="muted">${m.direction_hit_rate != null ? `called the TGP's direction right ${Math.round(m.direction_hit_rate * 100)}% of the time over ${m.direction_cases} clear moves since ${m.test_from}; typical error ${m.mae} c/L (vs ${m.mae_no_change} assuming no change)` : esc(m.why || '–')}</td></tr>
       </table>
@@ -768,8 +803,8 @@ async function loadWholesale() {
       <div class="muted" style="font-size:12px;margin-top:4px">Brent crude, A$ c/L</div>${sparkline(c.series, 'crude', 300, 40, '#f5a524')}
     </div>`; }).join('') +
     `<p class="muted" style="font-size:12px">Sources: <a href="https://aip.com.au/resources/historical-ulp-and-diesel-tgp-data/" target="_blank">AIP terminal gate prices</a>,
-      Brent and AUD/USD from FRED, latest AUD rate from Frankfurter (ECB). ${r.status && r.status.last_ok ? 'Updated ' + ago(r.status.last_ok) + '.' : ''}
-      ${r.status && r.status.last_error ? `<span class="warn">${esc(r.status.last_error)}</span>` : ''}
+      Brent crude from the <a href="https://www.eia.gov/dnav/pet/hist/RBRTED.htm" target="_blank">US EIA</a>, AUD/USD from Frankfurter (ECB). ${r.status && r.status.last_ok ? 'Updated ' + ago(r.status.last_ok) + '.' : ''}
+      ${r.status && r.status.last_error && (!r.status.last_ok || r.status.last_error_at > r.status.last_ok) ? `<span class="warn">${esc(r.status.last_error)}</span>` : ''}
       <button class="btn small sec" onclick="refreshWholesale(this)">Refresh now</button></p>`;
 }
 async function refreshWholesale(b) { b.disabled = true; b.textContent = 'Refreshing… (takes a few minutes)';
@@ -783,6 +818,8 @@ async function loadPrices() {
     <td>${logo(r.brand, r.name)}<b>${esc(r.name)}</b> <span class="muted">${esc(r.brand)}</span><br><span class="muted">${esc(r.address || '')}</span></td>
     <td>${r.fuel || ''}</td><td>${r.price ? r.price.toFixed(1) : '–'}</td><td>${r.km ?? ''}</td><td class="muted">${ago(r.reported_at)}</td>
     <td><button class="btn small sec" onclick='discountFor(${JSON.stringify({id: r.id, name: r.name, brand: r.brand}).replace(/'/g, "&#39;")})'>+ discount</button></td></tr>`).join('');
+  if (!rows.length) $('#pList').innerHTML += `<tr><td colspan="6" class="muted">${$('#pq').value ? 'No stations match.' :
+    'No current prices near home. Check that the price feed for your state is enabled (Queensland needs a Fuel Prices QLD token).'}</td></tr>`;
 }
 function discountFor(s) { show('discounts'); resetDiscount(); const f = $('#dForm'); f.scope.value = 'station';
   $('#stationPick').innerHTML = `<option value="${esc(s.id)}">${esc(s.name)}</option>`; f.name.value = s.name + ' discount'; dScope(); }
@@ -1505,7 +1542,8 @@ async function showDrive(id) {
   $('#drInfo').innerHTML = [['Start', new Date(d.start_t).toLocaleString()], ['Distance', d.km + ' km' + (d.matched ? '' : ' (not road-matched)')],
     ['Time', fmtDur(d.duration_s) + ` (${fmtDur(d.moving_s)} moving)`], ['Average', d.avg_kmh ? d.avg_kmh + ' km/h' : '–'],
     ['Top speed', d.max_kmh ? Math.round(d.max_kmh) + ' km/h' : '–'], ['Climbing', d.climb_m != null ? d.climb_m + ' m' : '–'],
-    ['Fuel (est.)', d.est_litres != null ? `${d.est_litres} L (${d.l_100km} L/100km)` : '–'], ['Cost (est.)', d.est_cost != null ? money(d.est_cost) : '–'],
+    ['Fuel (est.)', d.est_litres != null ? `${d.est_litres} L (${d.l_100km} L/100km)` : '–'],
+    ...(d.obd_l_100km != null ? [['Fuel (OBD2)', `${d.obd_litres} L (${d.obd_l_100km} L/100km)`]] : []), ['Cost (est.)', d.est_cost != null ? money(d.est_cost) : '–'],
     ['Over the limit', d.over_limit_pct != null ? `${d.over_limit_pct}% of the time (limit known ${d.limit_known_pct}%)` : 'limits not known yet'],
     ['Towing', d.towing ? 'yes' : 'no'], ['Source', `${d.source} · ${d.quality}`]]
     .map(([k, v]) => `<div><span class="muted">${k}:</span> ${esc(String(v))}</div>`).join('');

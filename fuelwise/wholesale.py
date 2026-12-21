@@ -37,6 +37,11 @@ log = logging.getLogger("fuelwise.wholesale")
 AIP_PAGE = "https://aip.com.au/resources/historical-ulp-and-diesel-tgp-data/"
 FRED = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={}&cosd=2011-11-01"
 FX_LATEST = "https://api.frankfurter.dev/v1/latest?base=USD&symbols=AUD"
+# Brent daily spot (the series FRED republishes): EIA's weekly-row table, no key needed. FRED's CSV
+# download now answers 403 to scripts (Dec 2026), so it is only tried as a fallback.
+EIA_BRENT = "https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx?n=PET&s=RBRTE&f=D"
+FX_HISTORY = "https://api.frankfurter.dev/v1/{start}..?from=USD&to=AUD"
+_MONTHS = {m: i for i, m in enumerate(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], 1)}
 MAX_XLSX = 15 * 1024 * 1024
 LITRES_PER_BBL = 158.987
 GST = 1.1
@@ -45,6 +50,16 @@ FIT_FROM = date(2012, 1, 1)
 THRESHOLD = 1.5          # c/L: smaller expected moves are "steady"
 
 CITIES = ["Sydney", "Melbourne", "Brisbane", "Adelaide", "Perth", "Darwin", "Hobart"]
+CITY_POS = {"Sydney": (-33.87, 151.21), "Melbourne": (-37.81, 144.96), "Brisbane": (-27.47, 153.03),
+            "Adelaide": (-34.93, 138.60), "Perth": (-31.95, 115.86), "Darwin": (-12.46, 130.84), "Hobart": (-42.88, 147.33)}
+# Fuels with a wholesale outlook. Premium diesel isn't listed: it tracks diesel move for move (NSW, Dec 2026:
+# daily moves correlate 0.93, premium a steady +3 c/L), so the diesel card covers it and quotes the premium.
+OUTLOOK_FUELS = ["DL", "U91", "E10", "P95", "P98"]
+
+
+def nearest_city(lat: float, lon: float) -> str:
+    from .geo import haversine_km
+    return min(CITIES, key=lambda c: haversine_km(lat, lon, *CITY_POS[c]))
 STATE_CITY = {"NSW": "Sydney", "ACT": "Sydney", "VIC": "Melbourne", "QLD": "Brisbane", "SA": "Adelaide",
               "WA": "Perth", "NT": "Darwin", "TAS": "Hobart"}
 SHEETS = {"Petrol TGP": "ulp", "Diesel TGP": "diesel"}
@@ -155,6 +170,36 @@ def parse_fred(text: str) -> dict[str, float]:
     return out
 
 
+def parse_eia_weekly(html: str) -> dict[str, float]:
+    """EIA 'daily' history page: one row per week ("2026 Dec-14 to Dec-18") with Monday..Friday prices."""
+    out: dict[str, float] = {}
+    for m in re.finditer(r"<td class='B6'>(?:&nbsp;)*\s*(\d{4})\s+([A-Z][a-z]{2})-\s*(\d{1,2})\s+to[^<]*</td>(.*?)</tr>", html, re.S):
+        year, mon, day, cells = int(m.group(1)), _MONTHS.get(m.group(2)), int(m.group(3)), m.group(4)
+        if not mon:
+            continue
+        try:
+            start = date(year, mon, day)
+        except ValueError:
+            continue
+        for i, v in enumerate(re.findall(r"<td class='B3'>([^<]*)</td>", cells)[:5]):
+            try:
+                out[(start + timedelta(days=i)).isoformat()] = float(v)
+            except ValueError:
+                pass
+    return out
+
+
+def parse_fx_history(j: dict) -> dict[str, float]:
+    """Frankfurter USD->AUD history as AUD/USD (US$ per A$), the way FRED's DEXUSAL quotes it."""
+    out = {}
+    for d, r in (j.get("rates") or {}).items():
+        try:
+            out[d] = round(1 / float(r["AUD"]), 5)
+        except (KeyError, ValueError, ZeroDivisionError):
+            pass
+    return out
+
+
 # ------------------------------------------------------------------ refresh
 def ensure_schema(db: DB) -> None:
     with db.lock:
@@ -190,8 +235,23 @@ async def refresh(db: DB, client: httpx.AsyncClient) -> dict:
         res["errors"].append(f"AIP TGP: {type(e).__name__}: {e}")
 
     try:
-        brent = parse_fred((await client.get(FRED.format("DCOILBRENTEU"), headers={"User-Agent": user_agent()}, follow_redirects=True)).text)
-        fx = parse_fred((await client.get(FRED.format("DEXUSAL"), headers={"User-Agent": user_agent()}, follow_redirects=True)).text)
+        ua = {"User-Agent": user_agent()}
+        brent = {}
+        try:
+            r = await client.get(EIA_BRENT, headers=ua, follow_redirects=True, timeout=60)
+            r.raise_for_status()
+            brent = parse_eia_weekly(r.text)
+        except Exception as e:
+            res["errors"].append(f"EIA Brent: {type(e).__name__}: {e}")
+        if not brent:
+            brent = parse_fred((await client.get(FRED.format("DCOILBRENTEU"), headers=ua, follow_redirects=True)).text)
+        try:
+            r = await client.get(FX_HISTORY.format(start="2011-11-01"), headers=ua, follow_redirects=True, timeout=60)
+            r.raise_for_status()
+            fx = parse_fx_history(r.json())
+        except Exception as e:
+            res["errors"].append(f"AUD history: {type(e).__name__}: {e}")
+            fx = parse_fred((await client.get(FRED.format("DEXUSAL"), headers=ua, follow_redirects=True)).text)
         try:
             j = (await client.get(FX_LATEST, headers={"User-Agent": user_agent()}, follow_redirects=True)).json()
             fx[j["date"]] = round(1 / float(j["rates"]["AUD"]), 5)    # AUD/USD
@@ -199,7 +259,7 @@ async def refresh(db: DB, client: httpx.AsyncClient) -> dict:
             res["errors"].append(f"latest AUD rate: {type(e).__name__}: {e}")
         days = sorted(set(brent) | set(fx))
         if not brent:
-            raise ValueError("no Brent data from FRED")
+            raise ValueError("no Brent data (EIA or FRED)")
         with db.lock:
             db.conn.executemany(
                 """INSERT INTO crude(day, brent_usd, audusd) VALUES (?,?,?)

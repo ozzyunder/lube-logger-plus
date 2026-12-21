@@ -31,7 +31,7 @@ from .providers import CANONICAL_FUELS, REGISTRY
 import fuelwise as fuelwise_pkg
 from . import configure as configure_client, user_agent
 from . import costs, destinations, drivelog, logos, elevation, energy, invoice_ai, maxspeed, notify, tracks
-from . import wholesale
+from . import hadash, phoneapp, wholesale
 from .telemetry import (SAMPLE_EVERY_S, HomeAssistant, detect_fill, ha_fuel, ha_location, ha_odometer,
                         measured_consumption, parse_torque, parse_ts, settled_level, torque_sample)
 
@@ -101,6 +101,7 @@ async def lifespan(app: FastAPI):
         S.tasks.append(asyncio.create_task(poll_loop(name, prov, pc.poll_minutes or cls.default_poll_minutes)))
     S.tasks.append(asyncio.create_task(housekeeping()))
     S.tasks.append(asyncio.create_task(reminder_loop()))
+    S.tasks.append(asyncio.create_task(ha_sensors_loop()))
     S.tasks.append(asyncio.create_task(drives_loop()))
     S.ha = HomeAssistant([S.cfg.ha_url, S.cfg.ha_fallback_url], S.cfg.ha_token)
     S.maxspeed = maxspeed.MaxSpeed(S.cfg.maxspeed_url)
@@ -109,6 +110,7 @@ async def lifespan(app: FastAPI):
     wholesale.ensure_schema(S.db)
     drivelog.ensure_schema(S.db)
     costs.ensure_schema(S.db)
+    phoneapp.ensure_schema(S.db)
     S.files_dir = Path(S.cfg.files_dir or Path(S.cfg.db_path).parent / "files")
     S.files_dir.mkdir(parents=True, exist_ok=True)
     S.logos = logos.Logos(Path(S.cfg.db_path).parent / "logos")
@@ -1095,8 +1097,9 @@ def nearest_station(lat: float, lon: float, fuels: list[str], at: datetime, radi
     return r
 
 
-async def ingest_sample(vid: int, smp: dict, source: str, at: datetime | None = None) -> dict:
-    """Store one reading, keep the planner's fuel level current, and spot fill-ups."""
+async def ingest_sample(vid: int, smp: dict, source: str, at: datetime | None = None, feed: bool = True) -> dict:
+    """Store one reading, keep the planner's fuel level current (unless feed=False: an old reading uploaded
+    late must not overwrite a newer level), and spot fill-ups."""
     now = at or utcnow()
     cfg = tconfig(vid) or {"auto_level": 1}
     st = S.tstate.setdefault(vid, {})
@@ -1136,7 +1139,7 @@ async def ingest_sample(vid: int, smp: dict, source: str, at: datetime | None = 
             await record_fill(vid, cfg, base, level, smp, now, cap)
             out["fill_detected"] = round(level - base, 1)
     # ---- feed the planner (every 5 min, or sooner on a big change)
-    if cfg.get("auto_level", 1):
+    if cfg.get("auto_level", 1) and feed:
         prev = st.get("fed")
         if not prev or (now - prev[0]).total_seconds() > 300 or abs(prev[1] - level) > 3:
             odo = smp.get("odometer")
@@ -2434,7 +2437,8 @@ async def process_drives(now: datetime | None = None) -> dict:
     made = 0
     srcs = [(f"ha:{s['entity']}", s) for s in tracks.sources(S.db)]
     navs = [r["source"] for r in S.db.q("SELECT DISTINCT source FROM drive_points WHERE source LIKE 'nav:%'")]
-    for src, cfg in srcs + [(n, None) for n in navs]:
+    apps = [r["source"] for r in S.db.q("SELECT DISTINCT source FROM drive_points WHERE source LIKE 'app:%'")]
+    for src, cfg in [(a, {"app": True}) for a in apps] + srcs + [(n, None) for n in navs]:
         last = S.db.q1("SELECT MAX(end_t) e FROM drives WHERE source=?", (src,))["e"]
         since = last or "2000-01-01T00:00:00Z"
         pts = [p for p in _points(src, since) if tracks.iso(p["t"]) > since] if last else _points(src, since)
@@ -2447,12 +2451,17 @@ async def process_drives(now: datetime | None = None) -> dict:
             s_iso, e_iso = tracks.iso(seg[0]["t"]), tracks.iso(seg[-1]["t"])
             if S.db.q1("SELECT 1 FROM drives WHERE source=? AND start_t < ? AND end_t > ?", (src, e_iso, s_iso)):
                 continue
-            if cfg is None:     # navigator session: skip if a phone tracker already has this drive
-                if S.db.q1("SELECT 1 FROM drives WHERE source LIKE 'ha:%' AND start_t < ? AND end_t > ?", (e_iso, s_iso)):
+            if cfg is None or cfg.get("app"):
+                # the phone app logs every second in the car it is connected to: it wins over HA trackers
+                # and navigator sessions; a navigator session is skipped if a tracker already has the drive
+                if cfg is None and S.db.q1("SELECT 1 FROM drives WHERE (source LIKE 'ha:%' OR source LIKE 'app:%') "
+                                           "AND start_t < ? AND end_t > ?", (e_iso, s_iso)):
                     continue
                 vid = next((p["vehicle_id"] for p in seg if p.get("vehicle_id")), None)
                 fixes = seg
             else:
+                if S.db.q1("SELECT 1 FROM drives WHERE source LIKE 'app:%' AND start_t < ? AND end_t > ?", (e_iso, s_iso)):
+                    continue
                 # the navigator's 1 Hz fixes for the same time are better than the phone's ~30 s ones
                 nav = _points("nav:%", s_iso, e_iso)
                 vid = next((p["vehicle_id"] for p in nav if p.get("vehicle_id")), None) or cfg.get("vehicle_id")
@@ -2463,6 +2472,10 @@ async def process_drives(now: datetime | None = None) -> dict:
                 log.warning("drive %s %s failed: %s", src, s_iso, e)
                 continue
             d["start_t"], d["end_t"] = s_iso, e_iso
+            if vid:     # measured fuel from the OBD fuel-rate PID, when the car reports it
+                obd = S.db.q("SELECT t, fuel_rate_lph FROM obd_samples WHERE vehicle_id=? AND t BETWEEN ? AND ? "
+                             "AND fuel_rate_lph IS NOT NULL ORDER BY t", (vid, s_iso, e_iso))
+                d["obd_litres"], d["obd_cover"] = phoneapp.fuel_used(obd, s_iso, e_iso)
             d["from_place"] = tracks.assign_place(S.db, seg[0]["lat"], seg[0]["lon"], seg[0].get("zone"), iso(utcnow()))
             d["to_place"] = tracks.assign_place(S.db, seg[-1]["lat"], seg[-1]["lon"], seg[-1].get("zone"), iso(utcnow()))
             cols = ["source", "created_at"] + list(d)
@@ -2541,6 +2554,8 @@ def _drive_row(d: dict, places: dict) -> dict:
     d["from_name"] = (places.get(d["from_place"]) or {}).get("name")
     d["to_name"] = (places.get(d["to_place"]) or {}).get("name")
     d["l_100km"] = round(100 * d["est_litres"] / d["km"], 1) if d.get("est_litres") and d.get("km") else None
+    ok = d.get("obd_litres") and (d.get("obd_cover") or 0) >= 0.8 and d.get("km")
+    d["obd_l_100km"] = round(100 * d["obd_litres"] / d["km"], 1) if ok else None
     return d
 
 
@@ -2886,30 +2901,52 @@ async def wholesale_loop():
 
 @app.get("/api/wholesale")
 async def wholesale_api(fuel: Optional[str] = None, state: Optional[str] = None, city: Optional[str] = None,
-                        vehicle_id: Optional[int] = None):
-    """Wholesale (terminal gate) price trend and next-week pump price outlook."""
+                        vehicle_id: Optional[int] = None, lat: Optional[float] = None, lon: Optional[float] = None,
+                        fuels: Optional[str] = None):
+    """Wholesale (terminal gate) price trend and next-week pump price outlook.
+    city: one of the capitals; else the capital nearest lat/lon (your position); else your home state's.
+    fuels: comma list (DL,U91,E10,P95,P98); PDL is folded into DL."""
+    if not city and not state and lat is not None and lon is not None:
+        city = wholesale.nearest_city(lat, lon)
+    if not city and not state:
+        h = S.db.home()
+        if h:
+            city = wholesale.nearest_city(*h)
     if city and not state:   # the retail margin comparison uses that city's state
         state = next((st for st, c in wholesale.STATE_CITY.items() if c == city and st != "ACT"), None)
     state = (state or home_state_guess() or "").upper() or None
-    if fuel:
-        fuels = [fuel.upper()]
+    if fuel or fuels:
+        want = [f.strip().upper() for f in (fuels or fuel or "").split(",") if f.strip()]
     else:
         vs = vsettings(vehicle_id) if vehicle_id else {}
-        fuels = [f.strip().upper() for f in (vs.get("fuels") or "DL,U91").split(",") if f.strip()]
+        want = [f.strip().upper() for f in (vs.get("fuels") or "DL,U91").split(",") if f.strip()]
         for f in ("DL", "U91"):
-            if f not in fuels and all(wholesale.product_for(x) != wholesale.product_for(f) for x in fuels):
-                fuels.append(f)
+            if f not in want and all(wholesale.product_for(x) != wholesale.product_for(f) for x in want):
+                want.append(f)
+    want = list(dict.fromkeys("DL" if f == "PDL" else f for f in want if wholesale.product_for(f))) or ["DL", "U91"]
     loop = asyncio.get_running_loop()
-    cards = await loop.run_in_executor(None, lambda: [wholesale_card(f, state, city) for f in fuels])
-    seen, out = set(), []
-    for c in cards:        # one card per product+city (PDL and DL share the diesel TGP)
-        k = (c.get("product"), c.get("city"), c.get("fuel") if c.get("retail") else None)
-        if k not in seen:
-            seen.add(k)
-            out.append(c)
-    return {"state": state, "cities": wholesale.CITIES, "cards": out,
+    out = await loop.run_in_executor(None, lambda: [wholesale_card(f, state, city) for f in want])
+    prem = premium_diesel_spread(state)
+    for c in out:
+        if c.get("fuel") == "DL" and prem:
+            c["premium_diesel"] = prem
+    names = CANONICAL_FUELS
+    return {"state": state, "city": city or wholesale.city_for(state), "cities": wholesale.CITIES, "cards": out,
+            "fuel_options": [{"code": f, "name": names.get(f, f)} for f in wholesale.OUTLOOK_FUELS], "fuels": want,
             "status": S.db.q1("SELECT * FROM provider_state WHERE provider='wholesale'"),
-            "sources": {"tgp": wholesale.AIP_PAGE, "crude": "FRED DCOILBRENTEU, DEXUSAL; Frankfurter (ECB) latest AUD"}}
+            "sources": {"tgp": wholesale.AIP_PAGE, "crude": "US EIA Brent spot; Frankfurter (ECB) AUD/USD"}}
+
+
+def premium_diesel_spread(state: str | None) -> dict | None:
+    """How much more premium diesel costs than diesel at the same stations right now (median)."""
+    if not state:
+        return None
+    rows = S.db.q("""SELECT a.price dl, b.price pdl FROM current_prices a JOIN current_prices b
+                     ON a.station_id = b.station_id AND a.fuel = 'DL' AND b.fuel = 'PDL'
+                     JOIN stations s ON s.id = a.station_id WHERE s.state = ?""", (state,))
+    if len(rows) < 5:
+        return None
+    return {"median_cpl": round(statistics.median(r["pdl"] - r["dl"] for r in rows), 1), "stations": len(rows)}
 
 
 @app.post("/api/wholesale/refresh")
@@ -2932,6 +2969,269 @@ async def recommendation(request: Request, vehicle_id: Optional[int] = None, tz:
         vehicle_id = int(vs[0]["id"])
     res = await recommendation_for(vehicle_id, zone_for(request, tz))
     return {**res, "timezone": zone_for(request, tz).key} if isinstance(res, dict) else res
+
+
+# ---------------------------------------------------------------- Android app
+class AppPoint(BaseModel):
+    t: str
+    lat: float
+    lon: float
+    speed_kmh: Optional[float] = None
+    alt_m: Optional[float] = None
+    acc_m: Optional[float] = None
+
+
+class AppObd(BaseModel):
+    t: str
+    speed_kmh: Optional[float] = None
+    rpm: Optional[float] = None
+    fuel_pct: Optional[float] = None
+    fuel_litres: Optional[float] = None
+    fuel_rate_lph: Optional[float] = None
+    maf_gps: Optional[float] = None
+    load_pct: Optional[float] = None
+    coolant_c: Optional[float] = None
+    intake_c: Optional[float] = None
+    map_kpa: Optional[float] = None
+    odometer: Optional[float] = None
+    voltage: Optional[float] = None
+
+
+class AppUpload(BaseModel):
+    device: str
+    device_name: Optional[str] = None
+    app_version: Optional[str] = None
+    vehicle_id: Optional[int] = None
+    trip: str
+    car: Optional[str] = None             # the Bluetooth name of the head unit that started the trip
+    obd: Optional[str] = None             # adapter status: connected | not found | no data ...
+    points: list[AppPoint] = []
+    samples: list[AppObd] = []
+    ended: bool = False
+
+
+def _app_auth(request: Request) -> None:
+    if S.cfg.torque_key and request.headers.get("x-fuelwise-key") != S.cfg.torque_key:
+        raise HTTPException(403, "wrong or missing device key (X-Fuelwise-Key)")
+
+
+def _clean_t(t: str) -> str:
+    try:
+        dt = datetime.fromisoformat(t.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(400, f"bad time {t!r}")
+    if dt.tzinfo is None:
+        raise HTTPException(400, "times must include a UTC offset")
+    return iso(dt.astimezone(timezone.utc))
+
+
+@app.get("/api/app/config")
+async def app_config(request: Request):
+    """What the phone app needs to set itself up."""
+    _app_auth(request)
+    out = []
+    for v in await S.ll.vehicles():
+        vid = int(v["id"])
+        vs = vsettings(vid)
+        out.append({"id": vid, "name": " ".join(str(v.get(k) or "") for k in ("year", "make", "model")).strip(),
+                    "plate": v.get("licensePlate") or None, "diesel": bool(v.get("isDiesel")),
+                    "tank_litres": vs.get("tank_litres"), "towing": bool(vs.get("towing"))})
+    tc = {r["vehicle_id"]: r for r in S.db.q("SELECT * FROM telemetry_config")}
+    for v in out:
+        c = tc.get(v["id"]) or {}
+        v["sensor_capacity_litres"] = c.get("sensor_capacity_litres")
+    ll = S.cfg.lubelogger_public_url or S.cfg.lubelogger_url
+    if re.match(r"https?://(127\.|localhost)", ll):
+        ll = ""                     # only reachable inside the server: the app asks the user instead
+    return {"version": fuelwise_pkg.__version__, "vehicles": out, "key_required": bool(S.cfg.torque_key),
+            "lubelogger_url": ll}
+
+
+@app.post("/api/app/upload")
+async def app_upload(body: AppUpload, request: Request):
+    _app_auth(request)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", body.device):
+        raise HTTPException(400, "bad device id")
+    src = f"app:{body.device}"
+    vid = body.vehicle_id
+    towing, trailer = 0, None
+    if vid:
+        vs = vsettings(vid)
+        towing, trailer = int(bool(vs.get("towing"))), vs.get("trailer_id")
+    pts = 0
+    for p in body.points:
+        if p.acc_m is not None and p.acc_m > 100:
+            continue
+        S.db.x("""INSERT OR IGNORE INTO drive_points(source, session, vehicle_id, towing, trailer_id, t, lat, lon,
+                  speed_kmh, alt_m, acc_m) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+               (src, body.trip, vid, towing, trailer, _clean_t(p.t), p.lat, p.lon, p.speed_kmh, p.alt_m, p.acc_m))
+        pts += 1
+    obd = 0
+    last_pos = (body.points[-1].lat, body.points[-1].lon) if body.points else (None, None)
+    for smp in sorted(body.samples, key=lambda s: s.t):
+        t = _clean_t(smp.t)
+        vals = smp.model_dump(exclude={"t"})
+        S.db.x(f"""INSERT OR IGNORE INTO obd_samples(vehicle_id, device, trip, t, {','.join(phoneapp.OBD_COLS)})
+                   VALUES (?,?,?,?,{','.join('?' * len(phoneapp.OBD_COLS))})""",
+               [vid, body.device, body.trip, t] + [vals[c] for c in phoneapp.OBD_COLS])
+        obd += 1
+        if vid and (smp.fuel_pct is not None or smp.fuel_litres is not None or smp.odometer is not None):
+            cap = capacity_for(vid, tconfig(vid) or {})
+            litres = smp.fuel_litres if smp.fuel_litres is not None else (
+                cap * smp.fuel_pct / 100 if smp.fuel_pct is not None else None)
+            pct = smp.fuel_pct if smp.fuel_pct is not None else (100 * litres / cap if litres is not None and cap else None)
+            await ingest_sample(vid, {"fuel_litres": litres, "fuel_pct": pct, "odometer": smp.odometer,
+                                      "lat": last_pos[0], "lon": last_pos[1], "speed": smp.speed_kmh},
+                                "app", datetime.fromisoformat(t.replace("Z", "+00:00")),
+                                feed=(utcnow() - datetime.fromisoformat(t.replace("Z", "+00:00"))).total_seconds() < 1800)
+    S.db.x("""INSERT INTO app_devices(device, name, last_seen, last_vehicle, app_version, last_trip, obd)
+              VALUES (?,?,?,?,?,?,?) ON CONFLICT(device) DO UPDATE SET name=COALESCE(excluded.name, name),
+              last_seen=excluded.last_seen, last_vehicle=COALESCE(excluded.last_vehicle, last_vehicle),
+              app_version=excluded.app_version, last_trip=excluded.last_trip, obd=COALESCE(excluded.obd, obd)""",
+           (body.device, body.device_name, iso(utcnow()), vid, body.app_version, body.trip, body.obd))
+    if body.ended:
+        asyncio.create_task(_process_drives_soon())
+    return {"ok": True, "points": pts, "samples": obd}
+
+
+async def _process_drives_soon():
+    await asyncio.sleep(tracks.OPEN_DRIVE_WAIT_S + 5)
+    try:
+        await process_drives()
+    except Exception as e:
+        log.warning("drive processing after app upload failed: %s", e)
+
+
+@app.get("/api/app/devices")
+def app_devices():
+    return S.db.q("SELECT * FROM app_devices ORDER BY last_seen DESC")
+
+
+# ---------------------------------------------------------------- Home Assistant overview
+async def overview(zone: ZoneInfo | None = None) -> dict:
+    """Everything the Home Assistant dashboard shows: per-vehicle fuel, petrol/diesel prices near home and
+    on today's trips, the price outlook, bills coming up and service reminders."""
+    from .geo import bbox_around
+    from .planner import load_trips
+    zone = zone or ZoneInfo(S.cfg.timezone)
+    now = datetime.now(zone)
+    today = now.date()
+    st = S.db.settings()
+    notes: list[str] = []
+    vs_all = [v for v in await S.ll.vehicles() if not v.get("isElectric")]
+    slugs = hadash.vehicle_slugs(vs_all)
+    names = await _vehicle_names()
+    vehicles, service = [], []
+    for v in vs_all:
+        vid = int(v["id"])
+        if not vsettings(vid).get("enabled", 1):
+            continue
+        short = str(v.get("model") or v.get("make") or f"Vehicle {vid}")
+        item = {"vehicle_id": vid, "slug": slugs[vid], "short_name": short, "name": names.get(vid, short)}
+        try:
+            r = await recommendation_for(vid, zone)
+            if not r.get("ok"):
+                raise RuntimeError(r.get("error") or r.get("headline") or "no plan")
+            vv = r["vehicle"]
+            item.update(ok=True, level_pct=vv["level_pct"], level_litres=vv["level_litres"],
+                        tank_litres=vv["tank_litres"], reserve_litres=vv.get("reserve_litres"),
+                        range_km=vv["range_km"], level_source=vv.get("level_basis"), action=r["action"],
+                        headline=r["headline"], next_fill=r["fills"][0] if r["fills"] else None,
+                        estimated_saving=r.get("estimated_saving"), warnings=r.get("warnings", []))
+            odo = vv.get("odometer")
+        except Exception as e:
+            item.update(ok=False, error=str(e))
+            odo = None
+        vehicles.append(item)
+        try:
+            service += hadash.service_items(await S.ll.reminders(vid), short, odo, today, S.cfg.lubelogger_date_format)
+        except Exception as e:
+            notes.append(f"LubeLogger reminders for {short}: {e}")
+    home = S.db.home()
+    prices = {}
+    if not home:
+        notes.append("Set a home location in Fuelwise to get nearby prices.")
+    else:
+        home_r = float(st.get("home_radius_km") or 8)
+        market_r = float(st.get("market_radius_km") or 40)
+        max_age = float(st.get("max_price_age_days") or 4)
+        trips = load_trips(resolve_trip_rows(S.db.q("SELECT * FROM trips WHERE active=1")), home,
+                           float(st.get("road_factor") or 1.25))
+        state = home_state_guess()
+        for kind, _label, fuel in hadash.PRICE_KINDS:
+            near_rows = S.db.stations_in_bbox(bbox_around([home], max(home_r, market_r)), [fuel], max_age)
+            route_rows = []
+            paths = [t.path for t in trips if t.days(today) and len(t.path) >= 2]
+            if paths:
+                route_rows = S.db.stations_in_bbox(bbox_around([p for path in paths for p in path], 5), [fuel], max_age)
+            ids = [r["id"] for r in near_rows if r.get("state") == state]
+            loop = asyncio.get_running_loop()
+            drift = await loop.run_in_executor(None, lambda: wholesale_drift([fuel]))
+            fc = Forecaster(S.db, zone.key, 8, drift=drift)
+            market = (await loop.run_in_executor(None, lambda: fc.build_market(
+                f"{state} near home", fuel, ids, drift_key=(state, fuel)))).summary() if ids else None
+            ws = await loop.run_in_executor(None, lambda: wholesale_card(fuel, state)) if state else None
+            prices[kind] = {"fuel": fuel, "nearby": hadash.nearby_prices(near_rows, home, home_r),
+                            "route": hadash.route_prices(route_rows, trips, today, home),
+                            "outlook": hadash.outlook(market, ws)}
+        if not any(p["nearby"]["count"] for p in prices.values()):
+            notes.append(f"No current prices near home{f' ({state})' if state else ''}: enable the price feed "
+                         f"for {state or 'your state'} in Fuelwise"
+                         + (" (Queensland needs a free Fuel Prices QLD data-consumer token)." if state == "QLD" else "."))
+    bills = []
+    for b in costs.renewals(S.db, None, today):
+        bills.append({"vehicle": names.get(b["vehicle_id"], f"Vehicle {b['vehicle_id']}") if b["vehicle_id"] else "All",
+                      "label": b["label"], "due": b["period_end"], "days_left": b["days_left"],
+                      "last_cost": b["last_cost"], "vendor": b["vendor"], "status": b["status"]})
+    return {"updated": iso(utcnow()), "timezone": zone.key, "vehicles": vehicles, "prices": prices,
+            "bills": bills, "service": service, "notes": notes, "url": st.get("public_url") or None}
+
+
+@app.get("/api/ha/overview")
+async def ha_overview(request: Request, tz: Optional[str] = None):
+    return await overview(zone_for(request, tz))
+
+
+@app.get("/api/ha/sensors")
+async def ha_sensors_preview(request: Request, tz: Optional[str] = None):
+    """What Fuelwise pushes to Home Assistant (entity id, state, attributes)."""
+    return [{"entity_id": e, "state": s, "attributes": a} for e, s, a in hadash.sensors(await overview(zone_for(request, tz)))]
+
+
+async def push_ha_sensors() -> dict:
+    sens = hadash.sensors(await overview())
+    ok = 0
+    for e, s, a in sens:
+        await S.ha.set_state(e, s, a)
+        ok += 1
+    S.cache["ha_sensors"] = (time.time(), {"pushed": ok, "at": iso(utcnow())})
+    return {"pushed": ok, "entities": [e for e, _, _ in sens]}
+
+
+@app.get("/api/ha/dashboard")
+async def ha_dashboard(request: Request, tz: Optional[str] = None):
+    """A ready-made Home Assistant dashboard view for these sensors (paste into the raw configuration editor)."""
+    ov = await overview(zone_for(request, tz))
+    return hadash.dashboard_view(ov["vehicles"], ov.get("url") or str(request.base_url).rstrip("/"))
+
+
+@app.post("/api/ha/push")
+async def ha_push_now():
+    if not S.ha.configured:
+        raise HTTPException(400, "Home Assistant is not configured (FUELWISE_HA_URL / FUELWISE_HA_TOKEN)")
+    return await push_ha_sensors()
+
+
+async def ha_sensors_loop():
+    """Keep the Fuelwise sensors in Home Assistant fresh (they also come back within minutes of an HA restart)."""
+    await asyncio.sleep(20)
+    while True:
+        if S.ha.configured and str(S.db.settings().get("ha_sensors", "1")) != "0":
+            try:
+                await push_ha_sensors()
+            except Exception as e:
+                log.warning("pushing sensors to Home Assistant failed: %s", e)
+        await asyncio.sleep(300)
 
 
 @app.get("/api/summary")
